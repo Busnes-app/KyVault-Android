@@ -34,10 +34,12 @@ class Phone : TestWatcher() {
 
     fun shell(command: String): String = device.executeShellCommand(command)
 
+    /** A vault that is locked asks for the PIN at once, so what comes up may be the phone's question instead of the app. */
     fun launch() {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        assertTrue("The app did not come up", device.wait(Until.hasObject(By.pkg(context.packageName).depth(0)), WAIT))
+        val app = By.pkg(context.packageName).depth(0)
+        assertTrue("The app did not come up", device.wait({ it.hasObject(app) || it.hasObject(question) }, WAIT))
     }
 
     fun find(what: BySelector, wait: Long = WAIT): UiObject2 =

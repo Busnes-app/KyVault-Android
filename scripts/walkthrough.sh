@@ -39,20 +39,21 @@ collect() {
   adb logcat -d -v time > "$out/logcat.txt" || true
 }
 
-# `am instrument` ends with 0 even when a test fails, so its words are read.
+# `am instrument` ends with 0 even when a test fails, so its words are read. The rest still runs, to say all in one go.
+failed=
 part() {
   echo "== $1"
   adb shell am force-stop $package < /dev/null
   ADB_LIMIT=300 adb shell am instrument -w -e class "org.kysecurity.vault.app.Walkthrough#$1" \
     -e server 10.0.2.2:8443 -e codes "$codes" $package.test/androidx.test.runner.AndroidJUnitRunner < /dev/null | tee "$out/$1.txt"
   if ! grep -q '^OK (1 test)' "$out/$1.txt"; then
-    collect
     echo "FAILED: $1" >&2
-    exit 1
+    failed="$failed $1"
   fi
 }
 
 part a_signIn
+if [ -n "$failed" ]; then collect; exit 1; fi
 part b_findAndShow
 part c_addAndChange
 part d_lockAndLook
@@ -70,6 +71,10 @@ collect
 # Nothing of the vault may be in the log of the phone.
 if grep -nE 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|only-Secret-1|correct horse battery' "$out/logcat.txt"; then
   echo "Contents of the vault are in the log." >&2
+  exit 1
+fi
+if [ -n "$failed" ]; then
+  echo "Failed:$failed" >&2
   exit 1
 fi
 echo "All parts passed."

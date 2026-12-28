@@ -140,6 +140,13 @@ class Vault private constructor(
             .with("data", JSON.Text(SealedItem.seal(document, key)))
     }
 
+    /**
+     * Whether a passkey may be put into this login. How the newest format writes passkeys is not documented, so there a
+     * passkey gets a login of its own: should another app stumble over it, no password is behind it.
+     */
+    fun canTake(passkey: Passkey, item: VaultItem): Boolean =
+        item.canTake(passkey) && raw[item.id]?.let { SealedItem.text(it, item.kind) == null } == true
+
     fun folderRequest(name: String): ByteArray = JSON.of("name" to JSON.Text(EncString.encrypt(name, keys.user))).data
 
     override fun toString() = "Vault"

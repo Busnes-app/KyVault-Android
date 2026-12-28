@@ -34,6 +34,19 @@ object SiteMatch {
         }
     }
 
+    /**
+     * Whether a page at [origin] may use passkeys of [site]: the same host or one below it, over https, and never the
+     * whole of a public suffix (WebAuthn, "is a registrable domain suffix of or is equal to").
+     */
+    fun mayUsePasskeys(origin: String, site: String): Boolean {
+        val page = origin.toHttpUrlOrNull() ?: return false
+        return page.isHttps && isSite(site) && (page.host == site || page.host.endsWith(".$site"))
+    }
+
+    /** A plain name under which somebody has their own site. */
+    fun isSite(name: String): Boolean =
+        "https://$name/".toHttpUrlOrNull()?.host == name && !isIP(name) && name.split('.').size > PublicSuffixes.length(name)
+
     private fun parse(address: String): HttpUrl? {
         val text = address.trim()
         return (if ("://" in text) text else "https://$text").toHttpUrlOrNull()

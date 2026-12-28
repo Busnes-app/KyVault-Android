@@ -43,7 +43,9 @@ data class ItemContent(
     val uris: List<LoginURI> = emptyList(),
     val fields: List<CustomField> = emptyList(),
     val history: List<OldPassword> = emptyList(),
+    /** Also true for a passkey this app can't read. */
     val hasPasskey: Boolean = false,
+    val passkeys: List<Passkey> = emptyList(),
 ) {
     operator fun get(field: String): String = values[field].orEmpty()
 
@@ -110,6 +112,12 @@ internal fun readFields(raw: JSON, kind: ItemKind, key: VaultKey): ItemContent {
             open(entry["password"])?.let { OldPassword(it, entry["lastUsedDate"]?.string.orEmpty(), index) }
         },
         hasPasskey = part["fido2Credentials"]?.array?.isNotEmpty() == true,
+        // A damaged one does not hide the rest of the item.
+        passkeys = part["fido2Credentials"]?.array.orEmpty().mapIndexedNotNull { index, entry ->
+            runCatching {
+                Passkey.read(index) { name -> if (name == "creationDate") entry[name]?.string else open(entry[name]) }
+            }.getOrNull()
+        },
     )
 }
 
@@ -141,6 +149,12 @@ internal fun ItemContent.writeFields(raw: JSON, old: ItemContent, key: VaultKey,
             json
         } + list.unread(old.uris.map(LoginURI::source))
         part = part.with("uris", if (sealed.isEmpty()) JSON.Null else JSON.Arr(sealed))
+    }
+    if (passkeys != old.passkeys) {
+        val list = part["fido2Credentials"]?.array.orEmpty()
+        part = part.with("fido2Credentials", JSON.Arr(
+            list.unread(old.passkeys.map(Passkey::source)) + passkeys.map { it.source?.let(list::get) ?: it.toJSON(::seal) },
+        ))
     }
     // Servers add this copy of the first address for old clients.
     if (kind == ItemKind.LOGIN) part = part.with("uri", null)
@@ -194,6 +208,9 @@ internal fun readDocument(document: CBOR, kind: ItemKind): ItemContent {
             entry["password"]?.text?.let { OldPassword(it, entry["lastUsedDate"]?.text.orEmpty(), index) }
         },
         hasPasskey = part["fido2Credentials"]?.array?.isNotEmpty() == true,
+        passkeys = part["fido2Credentials"]?.array.orEmpty().mapIndexedNotNull { index, entry ->
+            Passkey.read(index) { name -> entry[name]?.text?.ifEmpty { null } }
+        },
     )
 }
 
@@ -233,6 +250,12 @@ internal fun ItemContent.writeDocument(document: CBOR, old: ItemContent, now: In
             if (before == null || before.match != entry.match) map = map.with("match", number(entry.match))
             map
         } + list.unread(old.uris.map(LoginURI::source))))
+    }
+    if (passkeys != old.passkeys) {
+        val list = part["fido2Credentials"]?.array.orEmpty()
+        part = part.with("fido2Credentials", CBOR.Arr(
+            list.unread(old.passkeys.map(Passkey::source)) + passkeys.map { it.source?.let(list::get) ?: it.toCBOR() },
+        ))
     }
     content = content.with("typeData", part)
     if (fields != old.fields) {
