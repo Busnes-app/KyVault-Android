@@ -1,0 +1,226 @@
+package org.kysecurity.vault
+
+import java.io.File
+import java.net.URLDecoder
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.kysecurity.vault.account.HTTPReply
+import org.kysecurity.vault.account.HTTPRequest
+import org.kysecurity.vault.account.PasswordSignIn
+import org.kysecurity.vault.account.PhoneInfo
+import org.kysecurity.vault.account.SecondFactor
+import org.kysecurity.vault.account.ServerAddress
+import org.kysecurity.vault.account.Session
+import org.kysecurity.vault.account.StoredKey
+import org.kysecurity.vault.account.Stretching
+import org.kysecurity.vault.account.VaultAPI
+import org.kysecurity.vault.account.VaultCache
+import org.kysecurity.vault.account.VaultError
+import org.kysecurity.vault.crypto.KDF
+import org.kysecurity.vault.crypto.MasterKey
+import org.kysecurity.vault.crypto.utf8
+import org.kysecurity.vault.model.JSON
+
+private const val TOKEN = "/identity/connect/token"
+
+private fun tokens(access: String, expires: Long, refresh: String? = null): JSON =
+    JSON.of("access_token" to JSON.Text(access), "expires_in" to JSON.Num(expires), "refresh_token" to JSON.optional(refresh))
+
+private val HTTPRequest.form: Map<String, String> get() = body!!.decodeToString().split('&').associate {
+    it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8)
+}
+
+class AccountTests {
+    @Test fun addresses() {
+        assertEquals("https://vault.example.org", ServerAddress.typed(" Vault.Example.org/ ")?.origin)
+        assertEquals("https://example.org:8443/vault", ServerAddress.typed("https://example.org:8443/vault/")?.origin)
+        for (bad in listOf("", "http://example.org", "https://me@example.org", "ftp://example.org", "https://a.org/../b", "https://",
+            "https://a.org/%2e%2e/b", "a.org\\b")) assertNull(ServerAddress.typed(bad), bad)
+    }
+
+    @Test fun manyRequestsRefreshOnceAndSaveFirst() = runBlocking {
+        val saved = ArrayList<Session>()
+        val server = FakeServer { request, _ ->
+            when {
+                request.path == TOKEN -> reply(200, tokens("new", 7200, "next"))
+                request.headers["Authorization"] != "Bearer new" -> reply(401)
+                else -> { assertEquals("new", saved.last().accessToken); HTTPReply(200, "42".utf8) }
+            }
+        }
+        val api = VaultAPI(session(), server.transport) { saved.add(it) }
+        assertEquals(List(8) { 42L }, List(8) { async(Dispatchers.Default) { api.revision() } }.awaitAll())
+        assertEquals(1, server.count(TOKEN))
+        assertEquals(listOf("next"), saved.map { it.refreshToken })
+    }
+
+    /** The contract with the server: which answers mean that this phone was removed. */
+    @Test fun onlyTwoAnswersMeanRemoved() {
+        val cases = Vectors.load("device-status")["cases"]!!.array!!
+        assertTrue(cases.size > 3)
+        for (entry in cases) {
+            val server = FakeServer { request, _ ->
+                if (request.path == "/api/accounts/revision-date") return@FakeServer HTTPReply(200, "1".utf8)
+                val part = entry[if (request.path == TOKEN) "refresh" else "device_status"]
+                val status = part?.get("status")?.int ?: 500
+                if (status == 200) reply(200, tokens("new", 7200)) else reply(status, part?.get("body") ?: JSON.of())
+            }
+            val api = VaultAPI(session(expires = Instant.EPOCH), server.transport) {}
+            val error = runCatching { runBlocking { api.revision() } }.exceptionOrNull()
+            assertEquals(entry["erase"]?.bool, error == VaultError.DeviceRemoved, entry["name"]?.string)
+        }
+    }
+
+    @Test fun anEndedSignInWithoutRefreshAsksAgain() {
+        val api = VaultAPI(session(refresh = null), FakeServer { _, _ -> reply(401) }.transport) {}
+        refuses(VaultError.SignInAgain) { api.sync() }
+        refuses(VaultError.NotAVault) { api.trashItem("../accounts") }
+    }
+
+    @Test fun passwordSignInWithASecondStep() = runBlocking {
+        val vectors = Vectors.load("v1")
+        val password = vectors["password"]!!.string!!
+        val sealed = vectors["masters"]!!.array!![0]["key"]!!
+        val hash = MasterKey(password, "v@example.test", KDF.PBKDF2(600_000)).loginHash()
+        val server = FakeServer { request, _ ->
+            if (request.path.endsWith("prelogin")) {
+                return@FakeServer reply(200, JSON.of("kdf" to JSON.Num(0), "kdfIterations" to JSON.Num(600_000)))
+            }
+            assertFalse("horse" in request.body!!.decodeToString())
+            val form = request.form
+            when {
+                form["password"] != hash ->
+                    reply(400, JSON.of("errorModel" to JSON.of("message" to JSON.Text("Username or password is incorrect."))))
+                form["two_factor_token"] != "123456" ->
+                    reply(400, JSON.of("error" to JSON.Text("invalid_grant"), "TwoFactorProviders2" to JSON.of("0" to JSON.Null, "7" to JSON.Null)))
+                else -> reply(200, tokens("t", 60, "r").with("Key", sealed))
+            }
+        }
+        val phone = PhoneInfo("d", "Phone")
+        val address = ServerAddress.typed("vault.example.test")!!
+        refuses(VaultError.Refused("Username or password is incorrect.")) {
+            PasswordSignIn(address, "v@example.test", phone, transport = server.transport).start("x")
+        }
+        val signIn = PasswordSignIn(address, " V@Example.test ", phone, transport = server.transport)
+        refuses(VaultError.Unfinished) { signIn.finish(null) }
+        refuses(VaultError.NeedsCode(listOf(SecondFactor.AUTHENTICATOR))) { signIn.start(password) }
+        val (session, opened) = signIn.finish(SecondFactor.AUTHENTICATOR to "123 456")
+        assertEquals(Vectors.userKey(vectors), opened)
+        assertEquals("r" to "v@example.test", session.refreshToken to session.email)
+        assertEquals("Session(redacted)", session.toString())
+        assertEquals(session.copy(expires = Instant.EPOCH), Session.decode(session.encode())!!.copy(expires = Instant.EPOCH))
+    }
+
+    @Test fun sessionsSurviveTheRoundTrip() {
+        val session = session(expires = Instant.ofEpochSecond(5))
+        for (one in listOf(session, session.copy(refreshToken = null, userID = "u", isKrotri = true, stretching = Stretching(KDF.Argon2id(3, 64, 4), "s")))) {
+            assertEquals(one, Session.decode(one.encode()))
+        }
+        assertNull(Session.decode("{}".utf8))
+    }
+
+    /** After a lost answer the same token is sent once more at once, while the server still repeats its answer. */
+    @Test fun aLostRefreshAnswerIsAskedForAgain() {
+        val server = FakeServer { request, count ->
+            if (request.path != TOKEN) return@FakeServer HTTPReply(200, "1".utf8)
+            assertEquals("old-refresh", request.form["refresh_token"])
+            if (count == 1) throw VaultError.Unreachable
+            reply(200, tokens("new", 7200, "next"))
+        }
+        val saved = ArrayList<Session>()
+        val api = VaultAPI(session(expires = Instant.EPOCH), server.transport) { saved.add(it) }
+        assertEquals(1, runBlocking { api.revision() })
+        assertEquals(listOf("next"), saved.map { it.refreshToken })
+
+        val gone = FakeServer { _, _ -> throw VaultError.Unreachable }
+        val offline = VaultAPI(session(expires = Instant.EPOCH), gone.transport) { saved.add(it) }
+        refuses(VaultError.Unreachable) { offline.revision() }
+        assertEquals(2 to 1, gone.requests.size to saved.size)
+    }
+
+    private class Case(val before: KDF, val now: KDF, val salt: String?, val passes: Boolean)
+
+    @Test fun weakerSettingsThanBeforeGetNothing() {
+        fun pbkdf2(iterations: Int) = KDF.PBKDF2(iterations)
+        val argon = KDF.Argon2id(3, 64, 4)
+        for (case in listOf(
+            Case(pbkdf2(600_000), pbkdf2(100_000), null, false),
+            Case(pbkdf2(100_000), pbkdf2(100_000), null, true),
+            Case(pbkdf2(100_000), pbkdf2(100_000), "a@example.test", true),
+            Case(pbkdf2(100_000), pbkdf2(100_000), "other", false),
+            Case(pbkdf2(100_000), pbkdf2(100_001), null, true),
+            Case(pbkdf2(600_000), argon, null, true),
+            Case(pbkdf2(600_000), KDF.Argon2id(2, 15, 1), null, false),
+            Case(argon, KDF.Argon2id(6, 32, 4), null, true),
+            Case(argon, KDF.Argon2id(2, 64, 4), null, false),
+            Case(argon, pbkdf2(10_000_000), null, false),
+        )) {
+            val server = FakeServer { request, _ ->
+                if (!request.path.endsWith("prelogin")) return@FakeServer reply(400)
+                val answer = when (val now = case.now) {
+                    is KDF.PBKDF2 -> JSON.of("kdf" to JSON.Num(0), "kdfIterations" to JSON.Num(now.iterations.toLong()))
+                    is KDF.Argon2id -> JSON.of("kdf" to JSON.Num(1), "kdfIterations" to JSON.Num(now.iterations.toLong()),
+                        "kdfMemory" to JSON.Num(now.memoryMiB.toLong()), "kdfParallelism" to JSON.Num(now.parallelism.toLong()))
+                }
+                reply(200, answer.with("salt", JSON.optional(case.salt)))
+            }
+            val earlier = session().copy(stretching = Stretching(case.before, "a@example.test"))
+            val signIn = PasswordSignIn(earlier.server, "A@example.test", PhoneInfo("d", "p"), earlier, server.transport)
+            val error = runCatching { runBlocking { signIn.start("x") } }.exceptionOrNull()
+            assertEquals(!case.passes, error == VaultError.WeakerKDF, "${case.before} ${case.now}")
+            assertEquals(if (case.passes) 2 else 1, server.requests.size)
+        }
+    }
+
+    @Test fun anEditMustKnowTheServersVersion() {
+        val id = UUID.randomUUID().toString()
+        val body = JSON.of("lastKnownRevisionDate" to JSON.Text("2026-12-01T10:00:00.1Z")).data
+        for ((current, passes) in listOf("2026-12-01T10:00:00.1Z" to true, "2026-12-01T10:00:00.9Z" to false, null to false)) {
+            val server = FakeServer { _, _ -> reply(200, JSON.of("revisionDate" to JSON.optional(current))) }
+            val api = VaultAPI(session(), server.transport) {}
+            if (passes) runBlocking { api.saveItem(body, id) } else refuses(VaultError.ChangedElsewhere) { api.saveItem(body, id) }
+            assertEquals(if (passes) listOf("GET", "PUT") else listOf("GET"), server.requests.map { it.method })
+        }
+    }
+
+    @Test fun onlyTheSamePersonsVaultIsTaken() = runBlocking {
+        val saved = ArrayList<Session>()
+        val api = VaultAPI(session().copy(email = ""), FakeServer { _, _ -> reply(200) }.transport) { saved.add(it) }
+        api.claim("one", "a@b.test")
+        api.claim("one", "changed@b.test")
+        assertEquals(listOf("a@b.test"), saved.map { it.email })
+        refuses(VaultError.OtherAccount) { api.claim("two", "a@b.test") }
+    }
+
+    @Test fun offlineCopy(@TempDir directory: Path) {
+        val key = StoredKey(randomKey())
+        val cache = VaultCache(directory.toFile())
+        assertNull(cache.load(key))
+        assertNull(cache.keyID())
+        val content = VaultCache.Content("secret folder".utf8, 7, Instant.ofEpochMilli(9))
+        cache.save(content, key)
+        val read = cache.load(key)!!
+        assertTrue(read.sync.contentEquals(content.sync))
+        assertEquals(content.revision to content.date, read.revision to read.date)
+        assertEquals(key.id, cache.keyID())
+        assertNull(cache.load(StoredKey(randomKey(), key.id)))
+        assertNull(cache.load(StoredKey(key.key)))
+        val file = File(directory.toFile(), "vault.sealed")
+        assertFalse("secret folder" in file.readBytes().toString(Charsets.ISO_8859_1))
+        file.writeBytes(file.readBytes().also { it[20] = (it[20] + 1).toByte() })
+        assertNull(cache.load(key))
+        cache.erase()
+        assertEquals(0L, Files.list(directory).use { it.count() })
+    }
+}

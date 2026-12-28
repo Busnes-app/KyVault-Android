@@ -1,0 +1,264 @@
+package org.kysecurity.vault.model
+
+import java.text.Collator
+import java.text.Normalizer
+import java.time.Instant
+import org.kysecurity.vault.account.VaultError
+import org.kysecurity.vault.crypto.CryptoError
+import org.kysecurity.vault.crypto.EncString
+import org.kysecurity.vault.crypto.RSAKey
+import org.kysecurity.vault.crypto.SealedContent
+import org.kysecurity.vault.crypto.SealedItem
+import org.kysecurity.vault.crypto.VaultKey
+
+class VaultItem internal constructor(
+    val id: String,
+    val kind: ItemKind,
+    /** Null when this phone holds no key for it or does not know its format. */
+    val content: ItemContent?,
+    val organizationID: String?,
+    val folderID: String?,
+    val isFavorite: Boolean,
+    /** The person asked to be checked again before its secrets are shown. */
+    val needsCheck: Boolean,
+    val isDeleted: Boolean,
+    val isArchived: Boolean,
+    val canEdit: Boolean,
+    val canSeeSecrets: Boolean,
+    val canDelete: Boolean,
+    val attachments: Int,
+    val created: Instant?,
+    val changed: Instant?,
+    /** The server's own words for [changed], which a save has to repeat exactly. */
+    internal val revision: String?,
+) {
+    val name: String get() = when {
+        content == null -> "Can't be read"
+        content.name.isEmpty() -> "No name"
+        else -> content.name
+    }
+
+    val subtitle: String get() {
+        val content = content ?: return "Open it in the web vault"
+        return when (kind) {
+            ItemKind.LOGIN -> content.username
+            ItemKind.CARD -> {
+                val last = content["number"].filter(Char::isDigit).takeLast(4)
+                listOf(content["brand"], if (last.length == 4) "•••• $last" else "").filter(String::isNotEmpty).joinToString(" ")
+            }
+            ItemKind.IDENTITY -> listOf(content["firstName"], content["lastName"]).filter(String::isNotEmpty).joinToString(" ")
+            ItemKind.BANK_ACCOUNT -> content["bankName"]
+            ItemKind.SSH_KEY -> content["fingerprint"]
+            ItemKind.SECURE_NOTE -> "Secure note"
+            ItemKind.DRIVERS_LICENSE, ItemKind.PASSPORT -> content["issuingCountry"]
+        }
+    }
+
+    private val searchable: List<String> by lazy {
+        content?.let { listOf(it.name, subtitle, it.notes) + it.uris.map(LoginURI::uri) }.orEmpty().map(::folded)
+    }
+
+    fun matches(search: String): Boolean = folded(search).let { wanted -> searchable.any { wanted in it } }
+
+    override fun toString() = "VaultItem"
+}
+
+private val marks = Regex("\\p{Mn}+")
+
+/** Without case and accents, so that `Muller` finds `Müller`. */
+private fun folded(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKD).replace(marks, "").lowercase()
+
+data class VaultFolder(val id: String, val name: String)
+
+data class VaultOrganization(val id: String, val name: String)
+
+/** The opened vault: a server's answer to `/api/sync` and the keys that read it. Lives in memory only. */
+class Vault private constructor(
+    val userID: String,
+    val email: String,
+    val items: List<VaultItem>,
+    val folders: List<VaultFolder>,
+    val organizations: List<VaultOrganization>,
+    private val raw: Map<String, JSON>,
+    private val keys: Keys,
+) {
+    /** Takes over the server's answer to a change, without a full sync. */
+    fun replacing(answer: ByteArray): Pair<Vault, VaultItem> {
+        val cipher = JSON.parse(answer)
+        val item = keys.read(cipher) ?: throw CryptoError.malformed()
+        val items = sorted(items.filter { it.id != item.id } + item, VaultItem::name)
+        return Vault(userID, email, items, folders, organizations, raw + (item.id to cipher), keys) to item
+    }
+
+    /**
+     * The body that saves a new personal item ([base] null) or a change to [base], the item as it was when the person
+     * began to edit it.
+     */
+    fun saveRequest(
+        edited: ItemContent, base: VaultItem?, folderID: String?, favorite: Boolean, needsCheck: Boolean,
+        now: Instant = Instant.now(),
+    ): ByteArray {
+        var body = if (base == null) newItem(edited, now) else change(edited, base, now)
+        body = body.with("folderId", JSON.optional(folderID)).with("favorite", JSON.Bool(favorite))
+            .with("reprompt", JSON.Num(if (needsCheck) 1 else 0)).with("encryptedFor", JSON.Text(userID))
+        val keyID = keys.user.id
+        if (body["organizationId"]?.string == null && keyID != null) body = body.with("encryptedByKeyId", JSON.Text(keyID))
+        return body.data
+    }
+
+    private fun change(edited: ItemContent, base: VaultItem, now: Instant): JSON {
+        val cipher = raw[base.id]
+        val item = items.firstOrNull { it.id == base.id }
+        val old = item?.content
+        if (cipher == null || old == null || !item.canEdit || item.kind != edited.kind) throw CryptoError.unsupported()
+        val revision = item.revision
+        if (revision == null || revision != base.revision) throw VaultError.ChangedElsewhere
+        val content = edited.rememberingPassword(old, now)
+        // Only what a save may say. The server refuses or ignores the rest of its own answer.
+        val kept = listOf(
+            "type", "key", "organizationId", "name", "notes", "fields", "passwordHistory", "data", "archivedDate",
+            item.kind.field,
+        )
+        val body = JSON.Obj(kept.mapNotNull { name -> cipher[name]?.let { name to it } }.toMap())
+            .with("lastKnownRevisionDate", JSON.Text(revision))
+        val key = keys.item(cipher)
+        val data = SealedItem.text(cipher, item.kind)
+            ?: return content.writeFields(body.with("data", null), old, key, now)
+        val document = content.writeDocument(SealedItem.open(data, key), old, now)
+        return body.with("data", JSON.Text(SealedItem.seal(document, key)))
+    }
+
+    private fun newItem(edited: ItemContent, now: Instant): JSON {
+        val old = ItemContent(edited.kind)
+        val content = edited.copy(history = emptyList())
+        val body = JSON.of("type" to JSON.Num(edited.kind.number.toLong()), "organizationId" to JSON.Null)
+        if (keys.user !is VaultKey.Cose) return content.writeFields(body, old, keys.user, now)
+        val key = VaultKey.newItemKey()
+        val document = content.writeDocument(emptyDocument(edited.kind), old, now)
+        return body.with("name", JSON.Null)
+            .with("key", JSON.Text(EncString.encrypt(key.encoded, SealedContent.LEGACY_KEY, keys.user)))
+            .with("data", JSON.Text(SealedItem.seal(document, key)))
+    }
+
+    fun folderRequest(name: String): ByteArray = JSON.of("name" to JSON.Text(EncString.encrypt(name, keys.user))).data
+
+    override fun toString() = "Vault"
+
+    /** The keys that read the items: the person's own and those of their organisations. */
+    private class Keys(val user: VaultKey, val organizations: Map<String, VaultKey>) {
+        fun owner(cipher: JSON): VaultKey? {
+            val id = cipher["organizationId"]?.string ?: return user
+            return organizations[id]
+        }
+
+        fun item(cipher: JSON): VaultKey {
+            val owner = owner(cipher) ?: throw CryptoError.wrongKey()
+            val sealed = cipher["key"]?.string
+            return if (sealed.isNullOrEmpty()) owner else VaultKey.decode(EncString.decrypt(sealed, owner))
+        }
+
+        fun read(cipher: JSON): VaultItem? {
+            val id = cipher["id"]?.string ?: return null
+            val kind = ItemKind.of(cipher["type"]?.int) ?: return null
+            val content = runCatching {
+                val key = item(cipher)
+                val data = SealedItem.text(cipher, kind)
+                if (data == null) readFields(cipher, kind, key) else readDocument(SealedItem.open(data, key), kind)
+            }.getOrNull()
+            val canEdit = cipher["edit"]?.bool ?: true
+            return VaultItem(
+                id = id, kind = kind, content = content, organizationID = cipher["organizationId"]?.string,
+                folderID = cipher["folderId"]?.string, isFavorite = cipher["favorite"]?.bool ?: false,
+                needsCheck = cipher["reprompt"]?.int == 1, isDeleted = cipher["deletedDate"]?.string != null,
+                isArchived = cipher["archivedDate"]?.string != null, canEdit = canEdit,
+                canSeeSecrets = cipher["viewPassword"]?.bool ?: true,
+                canDelete = cipher["permissions"]?.get("delete")?.bool ?: canEdit,
+                attachments = cipher["attachments"]?.array?.size ?: 0,
+                created = cipher["creationDate"]?.string?.let(::vaultDate),
+                changed = cipher["revisionDate"]?.string?.let(::vaultDate),
+                revision = cipher["revisionDate"]?.string,
+            )
+        }
+
+        /**
+         * Asks the outermost value of each entry, so an item format this app does not know says nothing about the key.
+         * Single damaged entries are no reason to refuse the rest, nor is an organisation that can't be opened beside
+         * own entries. Without own items and folders, the private key and the organisations' items decide.
+         */
+        fun fit(privateKey: String?, ciphers: List<JSON>, folders: List<JSON>): Boolean {
+            /** Null when the encryption itself is unknown here, which tells nothing either way. */
+            fun opens(text: String, key: VaultKey?, isKey: Boolean = false): Boolean? {
+                if (key == null) return false
+                return try {
+                    EncString.decrypt(text, key).also { if (isKey) VaultKey.decode(it) }
+                    true
+                } catch (error: CryptoError) {
+                    if (error.reason == CryptoError.Reason.UNSUPPORTED) null else false
+                }
+            }
+            fun opens(cipher: JSON): Boolean? {
+                cipher["key"]?.string?.takeIf(String::isNotEmpty)?.let { return opens(it, owner(cipher), isKey = true) }
+                return cipher["name"]?.string?.takeIf(String::isNotEmpty)?.let { opens(it, owner(cipher)) }
+            }
+            fun most(answers: List<Boolean>) = answers.count { it } * 2 >= answers.size
+
+            val names = folders.mapNotNull { it["name"]?.string?.takeIf(String::isNotEmpty) }
+            val (shared, personal) = ciphers.partition { it["organizationId"]?.string != null }
+            val own = personal.mapNotNull(::opens) + names.mapNotNull { opens(it, user) }
+            if (own.isNotEmpty()) return most(own)
+            val account = privateKey?.takeIf(String::isNotEmpty)?.let { listOf(opens(it, user)) }.orEmpty()
+            if (ciphers.isEmpty() && names.isEmpty()) return account.all { it == true }
+            val others = shared.mapNotNull(::opens)
+            return most(account.filterNotNull()) && most(others) && true in others
+        }
+    }
+
+    companion object {
+        /**
+         * [isNew]: this comes from the server and is about to replace the copy on this phone. It is refused when most
+         * of it is encrypted with another key, so that a readable copy never gives way to one nobody can read here.
+         */
+        fun open(sync: ByteArray, userKey: VaultKey, isNew: Boolean = false): Vault {
+            val answer = JSON.parse(sync)
+            val profile = answer["profile"]
+            val userID = profile?.get("id")?.string
+            val ciphers = answer["ciphers"]?.array
+            if (userID == null || ciphers == null) throw CryptoError.malformed()
+
+            val memberships = profile["organizations"]?.array.orEmpty()
+            val wrapped = profile["accountKeys"]?.get("publicKeyEncryptionKeyPair")?.get("wrappedPrivateKey")?.string
+                ?: profile["privateKey"]?.string
+            val rsa = if (memberships.isEmpty() || wrapped == null) null
+                else runCatching { RSAKey(EncString.decrypt(wrapped, userKey)) }.getOrNull()
+            val organizationKeys = LinkedHashMap<String, VaultKey>()
+            val organizations = memberships.mapNotNull { organization ->
+                val id = organization["id"]?.string
+                val sealed = organization["key"]?.string
+                if (rsa == null || id == null || sealed == null) return@mapNotNull null
+                organizationKeys[id] = runCatching { VaultKey.decode(rsa.open(sealed)) }.getOrNull() ?: return@mapNotNull null
+                VaultOrganization(id, organization["name"]?.string ?: "Organisation")
+            }
+            val keys = Keys(userKey, organizationKeys)
+            val folders = answer["folders"]?.array.orEmpty()
+            if (isNew && !keys.fit(wrapped, ciphers, folders)) throw VaultError.OtherKey
+
+            val items = ciphers.mapNotNull { cipher -> keys.read(cipher)?.let { it to cipher } }
+            return Vault(
+                userID, profile["email"]?.string.orEmpty(),
+                sorted(items.map { it.first }, VaultItem::name),
+                sorted(folders.mapNotNull { folder ->
+                    val id = folder["id"]?.string
+                    val sealed = folder["name"]?.string
+                    if (id == null || sealed == null) null
+                    else VaultFolder(id, runCatching { EncString.decryptText(sealed, userKey) }.getOrDefault("Can't be read"))
+                }, VaultFolder::name),
+                organizations, items.associate { it.first.id to it.second }, keys,
+            )
+        }
+
+        private fun <T> sorted(list: List<T>, name: (T) -> String): List<T> {
+            val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+            return list.map { collator.getCollationKey(name(it)) to it }.sortedBy { it.first }.map { it.second }
+        }
+    }
+}

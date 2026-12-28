@@ -1,0 +1,56 @@
+# Krotri Vault for Android
+
+A password manager for Krotri accounts and for people's own Vaultwarden-compatible servers. MIT, public.
+
+## Clean room: no GPL code or images
+
+The app is written from public documentation, published standards, our own MIT repositories and what a running server
+answers. Keep it that way:
+
+- Never open, search or copy `KyVault-for-Android`, `KyVault-web`, `KyVault-backend`, anything under `github.com/bitwarden`,
+  `dani-garcia/vaultwarden`, or another GPL, AGPL or LGPL password manager. That includes their issues, tests, strings, icons and
+  screenshots, and what you remember of them. No Bitwarden SDK, not even for test vectors.
+- A server may be run and asked as a black box. Its source may not be read.
+- `KyVault-iOS` is the model for encryption, items, server calls and look. Check a file's licence header before taking from it.
+- Libraries need a permissive licence (Apache-2.0, MIT, BSD, ISC). `./gradlew checkLicences` fails on others.
+  After changing one, run `writeContents` and look at the change in `contents.txt`.
+- Images are drawn by us.
+
+## This repository is public
+
+No secrets, keys, real accounts, private server names or addresses of people in code, tests, commits or CI logs. Report a
+weakness to the owner, never in an issue or a commit message.
+
+## Layout
+
+| Folder | What is in it |
+| --- | --- |
+| `kit` | Encryption, item model, server API, session, code and password tools. Plain Kotlin without Android |
+| `kit/src/test/resources/vectors` | Test vectors shared with the iPhone app and the Krotri servers. Do not edit them to make a test pass |
+| `scripts` | Tools that renew files in this repository |
+
+## Contracts
+
+- A failed request, timeout, outage, expired session, 401, 403 or changed password never deletes the offline vault or its
+  keys. Only the person's own sign-out does.
+- One account never touches another account's data.
+- Saving an item keeps every field the app does not know. `ItemContent` holds the original and changes only what was edited.
+- Contents, keys, passwords and tokens never reach logs, exceptions, `toString()`, notifications, the recents view, screenshots
+  or backups.
+- A login is never offered to a site or app it does not belong to. When in doubt, offer nothing.
+- Encryption that is unknown or damaged is reported as such, never guessed at. No weaker settings than the ones last seen.
+- No Google Play services, no Firebase, no analytics. Android 12 (API 31) and later.
+- The package is `org.kysecurity.vault` and builds carry the suffix `.dev` until the owner decides otherwise.
+- Releases, tags, signing keys and store entries need the owner.
+
+## Build and test
+
+Needs JDK 21 or later and the Android SDK.
+
+```sh
+./gradlew :kit:test checkLicences
+```
+
+`gradle/verification-metadata.xml` holds a checksum for every library and build tool. After changing a version run
+`./gradlew --write-verification-metadata sha256 <the tasks CI runs>` on your own machine and commit the result. Never add that
+flag in CI: it has to fail on a file nobody recorded.
