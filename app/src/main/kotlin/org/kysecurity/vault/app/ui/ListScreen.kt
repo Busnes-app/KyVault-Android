@@ -218,7 +218,7 @@ private fun Kinds(kinds: List<ItemKind>, chosen: ItemKind?, onChoose: (ItemKind?
 @Composable
 private fun ScopeMenu(
     folders: List<VaultFolder>, organizations: List<VaultOrganization>, chosen: Scope, onChoose: (Scope) -> Unit,
-) = MenuButton(Icons.Rounded.FilterList, "Show") { close ->
+) = MenuButton(Icons.Rounded.FilterList, "Filter") { close ->
     @Composable
     fun line(title: String, icon: ImageVector, scope: Scope) =
         MenuLine(title, icon, scope == chosen) { close(); onChoose(scope) }
