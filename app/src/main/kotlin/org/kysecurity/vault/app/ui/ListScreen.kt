@@ -125,6 +125,7 @@ fun ListScreen(model: AppModel, navigator: Navigator, state: ListState) {
     }
     var isPulled by remember { mutableStateOf(false) }
 
+    fun show(item: VaultItem) = navigator.open(Route.Item(item.id))
     fun add(kind: ItemKind) = navigator.open(Route.Edit(kind, null, (scope as? Scope.Folder)?.folder?.id))
 
     Page(
@@ -151,8 +152,8 @@ fun ListScreen(model: AppModel, navigator: Navigator, state: ListState) {
             }
         }
         if (kinds.size > 1) item(key = "kinds") { Kinds(kinds, kind) { state.kind = it } }
-        section("Favourites", favorites, model, navigator)
-        section(if (rest.size == 1) "1 item" else "${rest.size} items", rest, model, navigator)
+        section("Favourites", favorites, model, ::show)
+        section(if (rest.size == 1) "1 item" else "${rest.size} items", rest, model, ::show)
         if (shown.isEmpty()) item(key = "empty") {
             when {
                 search.isNotEmpty() -> Empty("Nothing found", Icons.Rounded.SearchOff, "Nothing here matches “$search”.")
@@ -167,7 +168,7 @@ fun ListScreen(model: AppModel, navigator: Navigator, state: ListState) {
 }
 
 /** One lazy entry for each item, drawn as one group: a vault can hold thousands. */
-private fun LazyListScope.section(title: String, items: List<VaultItem>, model: AppModel, navigator: Navigator) {
+fun LazyListScope.section(title: String, items: List<VaultItem>, model: AppModel, onClick: (VaultItem) -> Unit) {
     if (items.isEmpty()) return
     itemsIndexed(items, { _, item -> item.id }, { _, _ -> "item" }) { index, item ->
         val isFirst = index == 0
@@ -180,13 +181,13 @@ private fun LazyListScope.section(title: String, items: List<VaultItem>, model: 
             Box(Modifier.clip(round.copy(
                 topStart = if (isFirst) round.topStart else none, topEnd = if (isFirst) round.topEnd else none,
                 bottomStart = if (isLast) round.bottomStart else none, bottomEnd = if (isLast) round.bottomEnd else none,
-            ))) { ItemRow(item, model) { navigator.open(Route.Item(item.id)) } }
+            ))) { ItemRow(item, model) { onClick(item) } }
         }
     }
 }
 
 @Composable
-private fun SearchField(search: String, onChange: (String) -> Unit) = TextField(
+fun SearchField(search: String, onChange: (String) -> Unit) = TextField(
     search, onChange, Modifier.fillMaxWidth().tagged("search"), singleLine = true, shape = CircleShape,
     placeholder = { Text("Search your vault") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
     trailingIcon = if (search.isEmpty()) null else ({

@@ -56,17 +56,19 @@ part a_signIn
 part b_findAndShow
 part c_addAndChange
 part d_lockAndLook
+part e_fillInAnApp
+part f_fillInABrowser
 adb shell cmd connectivity airplane-mode enable < /dev/null
-part e_offline
+part g_offline
 adb shell cmd connectivity airplane-mode disable < /dev/null
 for _ in $(seq 30); do adb shell ping -c 1 -W 1 10.0.2.2 < /dev/null > /dev/null 2>&1 && break; sleep 1; done
-part f_signInAgain
-part g_signOut
-part h_secondStep
+part h_signInAgain
+part i_signOut
+part j_secondStep
 collect
 
 # Nothing of the vault may be in the log of the phone.
-if grep -nE 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|only-Secret-1|correct horse battery' "$out/logcat.txt"; then
+if grep -nE 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|only-Secret-1|correct horse battery' "$out/logcat.txt"; then
   echo "Contents of the vault are in the log." >&2
   exit 1
 fi

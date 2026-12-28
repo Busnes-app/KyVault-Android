@@ -1,6 +1,10 @@
 package org.kysecurity.vault.app.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.provider.Settings
 import android.text.format.DateUtils
+import android.view.autofill.AutofillManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,8 +25,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -50,11 +57,14 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.kysecurity.vault.app.AppModel
 import org.kysecurity.vault.app.BuildConfig
+import org.kysecurity.vault.app.OtherApps
 import org.kysecurity.vault.app.Preferences
 import org.kysecurity.vault.app.R
 import org.kysecurity.vault.model.VaultFolder
@@ -81,6 +91,7 @@ fun SettingsScreen(model: AppModel, navigator: Navigator) {
                 ActionLine("Lock now", Icons.Rounded.Lock) { model.lock(byHand = true) }
             }
         }
+        item { AutoFill(model) }
         item {
             Group {
                 ActionLine("Appearance", Icons.Rounded.Palette, trailing = opens) { navigator.open(Route.Appearance) }
@@ -95,6 +106,49 @@ fun SettingsScreen(model: AppModel, navigator: Navigator) {
         }
     }
     if (asksToSignOut) SignOutQuestion(model) { asksToSignOut = false }
+}
+
+@Composable
+private fun AutoFill(model: AppModel) {
+    val context = LocalContext.current
+    val manager = remember { context.getSystemService(AutofillManager::class.java) } ?: return
+    var isOn by remember { mutableStateOf(manager.hasEnabledAutofillServices()) }
+    var hasChrome by remember { mutableStateOf(false) }
+    var hasApproved by remember { mutableStateOf(model.apps.hasApproved) }
+    LifecycleResumeEffect(Unit) {
+        // It is changed in the phone's own settings.
+        isOn = manager.hasEnabledAutofillServices()
+        hasChrome = OtherApps.CHROME in model.apps.genuineBrowsers()
+        hasApproved = model.apps.hasApproved
+        onPauseOrDispose {}
+    }
+    fun open(intent: Intent) = try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        model.problem = "This phone does not open that setting from here. Look for “Passwords” or “Autofill” in its settings."
+    }
+    if (!manager.isAutofillSupported) return
+    Group(
+        "Fill in passwords",
+        if (isOn && hasChrome) "Chrome has a switch of its own: choose “Autofill using another service” there."
+        else "Tap “Krotri Vault” at a sign-in form, and the right login is filled in.",
+    ) {
+        if (isOn) FactLine("In apps and browsers", "On")
+        else ActionLine("Turn on", Icons.Rounded.Password) {
+            open(Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, "package:${context.packageName}".toUri()))
+        }
+        if (isOn && hasChrome) ActionLine("Chrome settings", Icons.Rounded.Language) {
+            open(
+                Intent(Intent.ACTION_APPLICATION_PREFERENCES).addCategory(Intent.CATEGORY_DEFAULT)
+                    .addCategory(Intent.CATEGORY_APP_BROWSER).addCategory(Intent.CATEGORY_PREFERENCE).setPackage(OtherApps.CHROME),
+            )
+        }
+        if (hasApproved) ActionLine("Forget approved apps", Icons.Rounded.Delete) {
+            model.apps.forgetApproved()
+            hasApproved = false
+            model.show("You will be asked again")
+        }
+    }
 }
 
 @Composable

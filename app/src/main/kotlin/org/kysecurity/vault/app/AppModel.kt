@@ -42,7 +42,8 @@ class AppModel(private val context: Context) {
     val preferences = Preferences(context)
     val presence = Presence(context)
     val clipboard = Clipboard(context, scope)
-    val browser = BrowserSignIn(context, presence)
+    val apps = OtherApps(context)
+    val browser = BrowserSignIn(context, presence, apps)
 
     var phase by mutableStateOf(Phase.STARTING); private set
     var vault by mutableStateOf<Vault?>(null); private set
@@ -83,6 +84,9 @@ class AppModel(private val context: Context) {
 
     /** When the person left. This clock runs on while the phone sleeps and ignores changes to the time of day. */
     private var leftAt: Long? = null
+
+    /** One screen of the app can cover another, and the new one appears before the old one goes. */
+    private var visibleScreens = 0
 
     val transport: Transport = HTTPClient()::send
     val phone: PhoneInfo get() = PhoneInfo(preferences.deviceID, Build.MODEL)
@@ -177,7 +181,11 @@ class AppModel(private val context: Context) {
         toast = null
     }
 
-    fun left() {
+    fun appeared() { if (visibleScreens++ == 0) cameBack() }
+
+    fun disappeared() { if (--visibleScreens == 0) left() }
+
+    private fun left() {
         leftAt = SystemClock.elapsedRealtime()
         if (phase != Phase.OPEN) return
         val seconds = preferences.lockAfter
@@ -190,7 +198,7 @@ class AppModel(private val context: Context) {
         if (away >= maxOf(preferences.lockAfter, if (presence.isAsking) PIN_SCREEN_SECONDS else 0) * 1000L) lock()
     }
 
-    fun cameBack() {
+    private fun cameBack() {
         LaterJob.cancel(context, LaterJob.LOCK)
         val left = leftAt ?: return
         lockedByHand = false

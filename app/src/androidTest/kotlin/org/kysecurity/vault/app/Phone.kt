@@ -75,13 +75,16 @@ class Phone : TestWatcher() {
 
     /** Answers the phone's own question for the PIN. */
     fun pin() {
-        val question = By.pkg("com.android.systemui").clazz("android.widget.EditText")
         assertTrue("The phone did not ask for its PIN", sees(question))
         device.waitForIdle()
         shell("input text 1234")
         shell("input keyevent 66")
         gone(question)
     }
+
+    fun pinIfAsked() { if (sees(question, 5000)) pin() }
+
+    private val question = By.pkg("com.android.systemui").clazz("android.widget.EditText")
 
     companion object {
         const val WAIT = 20_000L

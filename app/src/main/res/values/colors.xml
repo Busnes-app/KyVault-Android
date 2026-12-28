@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="brand">#5B4482</color>
+    <color name="fill_text">#1E212B</color>
     <color name="window">#F3F4F7</color>
 </resources>

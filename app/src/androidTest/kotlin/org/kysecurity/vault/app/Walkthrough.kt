@@ -2,6 +2,7 @@ package org.kysecurity.vault.app
 
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
 import java.nio.ByteBuffer
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -138,8 +139,74 @@ class Walkthrough {
         phone.tap("Light")
     }
 
+    @Test fun e_fillInAnApp() {
+        useForFilling()
+        openForm("AppForm")
+        fillFrom("Name")
+        // The first time in an app the person is asked whether it is the right one.
+        phone.find(By.text("For Test Form App"))
+        phone.picture("fill-app")
+        phone.find(By.text("Test Form")).click()
+        phone.find(By.textStartsWith("Fill in “Test Form” in"))
+        phone.picture("fill-app-first-time")
+        phone.find(By.text("Fill in")).click()
+        signedIn("form-person")
+        phone.picture("filled-app")
+
+        openForm("AppForm")
+        fillFrom("Password")
+        signedIn("form-person")
+    }
+
+    @Test fun f_fillInABrowser() {
+        useForFilling()
+        openForm("PageForm", "https://form.example.test/login")
+        fillFrom("Name")
+        phone.find(By.textStartsWith("Is Test Form App a browser"))
+        phone.picture("fill-new-browser")
+        phone.find(By.text("Trust this browser")).click()
+        signedIn("web-person")
+        phone.picture("filled-page")
+
+        for (other in listOf("https://form.example.test.other.example/", "http://form.example.test/")) {
+            openForm("PageForm", other)
+            fillFrom("Name")
+            phone.find(By.textStartsWith("No login for form.example.test"))
+            phone.type("search", "web form")
+            phone.find(By.text("Web Form")).click()
+            phone.find(By.text("Use “Web Form” here?"))
+            phone.picture("fill-other-site")
+            phone.find(By.text("Cancel")).click()
+            phone.find(By.desc("Back")).click()
+            phone.find(By.text("Nobody is signed in"))
+        }
+    }
+
+    /** Android forgets the choice whenever the app is stopped by force, as before each part. */
+    private fun useForFilling() {
+        phone.shell("settings put secure autofill_service ${phone.context.packageName}/org.kysecurity.vault.app.FillService")
+        phone.device.waitForIdle()
+    }
+
+    private fun openForm(name: String, address: String? = null) {
+        phone.shell("am start -W --activity-clear-task --activity-new-task -n ${phone.context.packageName}.test/org.kysecurity.vault.forms.$name" + address?.let { " --es address $it" }.orEmpty())
+        phone.find(By.text("Nobody is signed in"))
+    }
+
+    private fun fillFrom(field: String) {
+        phone.device.wait(Until.findObjects(By.clazz("android.widget.EditText")), Phone.WAIT)[if (field == "Name") 0 else 1].click()
+        phone.find(By.text("Fill in with Krotri Vault")).click()
+        phone.pinIfAsked()
+    }
+
+    private fun signedIn(name: String) {
+        phone.find(By.pkg("${phone.context.packageName}.test").depth(0))
+        phone.find(By.text("Sign in")).click()
+        phone.find(By.text("Signed in as $name"))
+    }
+
     /** `walkthrough.sh` turns the network off before this and on after it. */
-    @Test fun e_offline() {
+    @Test fun g_offline() {
         unlock()
         phone.tap("Fern Mail")
         phone.tap(By.desc("Show"))
@@ -154,7 +221,7 @@ class Walkthrough {
     }
 
     /** The server ends every sign-in, as it does when the person asks for that in the web vault. */
-    @Test fun f_signInAgain() {
+    @Test fun h_signInAgain() {
         endSignIns()
         unlock()
         phone.find(By.text("Fern Mail"))
@@ -166,7 +233,7 @@ class Walkthrough {
         phone.find(By.text("Fern Mail"))
     }
 
-    @Test fun g_signOut() {
+    @Test fun i_signOut() {
         unlock()
         phone.tap("Settings")
         phone.tap("Sign out")
@@ -175,7 +242,7 @@ class Walkthrough {
         phone.find(By.res("own-server"))
     }
 
-    @Test fun h_secondStep() {
+    @Test fun j_secondStep() {
         phone.launch()
         phone.tap(By.res("own-server"))
         fillIn(server, "second@example.test", PASSWORD)

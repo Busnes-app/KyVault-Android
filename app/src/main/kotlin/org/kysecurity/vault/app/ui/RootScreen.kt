@@ -97,7 +97,7 @@ class Navigator {
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun RootScreen(model: AppModel) {
+fun RootScreen(model: AppModel, opened: @Composable () -> Unit = { Opened(model) }) {
     val preferences = model.preferences
     VaultTheme(ThemePair.of(preferences.pair), Appearance.of(preferences.appearance)) {
         val palette = LocalPalette.current
@@ -113,7 +113,7 @@ fun RootScreen(model: AppModel) {
                 AppModel.Phase.STARTING -> Starting(model)
                 AppModel.Phase.SIGNED_OUT -> SignedOut(model)
                 AppModel.Phase.LOCKED -> Locked(model)
-                AppModel.Phase.OPEN -> Opened(model)
+                AppModel.Phase.OPEN -> opened()
             }
             Toast(model.toast)
         }

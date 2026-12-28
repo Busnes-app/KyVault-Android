@@ -10,6 +10,7 @@ plugins {
 val allowedExportedComponents = setOf(
     "org.kysecurity.vault.app.MainActivity",
     "org.kysecurity.vault.app.CallbackActivity", // the verified web address a Krotri sign-in ends at
+    "org.kysecurity.vault.app.FillService", // only the system may bind it: BIND_AUTOFILL_SERVICE
     // By a library; callers need the platform's DUMP permission.
     "androidx.profileinstaller.ProfileInstallReceiver",
 )

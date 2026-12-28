@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Krotri Vault</string>
+    <string name="fill_line">Fill in with Krotri Vault</string>
 </resources>

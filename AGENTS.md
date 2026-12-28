@@ -39,6 +39,7 @@ weakness to the owner, never in an issue or a commit message.
 - Contents, keys, passwords and tokens never reach logs, exceptions, `toString()`, notifications, the recents view, screenshots
   or backups.
 - A login is never offered to a site or app it does not belong to. When in doubt, offer nothing.
+  An app is known by its signing certificate, never by its name alone, and only a trusted browser is believed about a site.
 - Encryption that is unknown or damaged is reported as such, never guessed at. No weaker settings than the ones last seen.
 - No Google Play services, no Firebase, no analytics. Android 12 (API 31) and later.
 - The package is `org.kysecurity.vault` and builds carry the suffix `.dev` until the owner decides otherwise.

@@ -21,7 +21,7 @@ import org.kysecurity.vault.krotri.HostedVault
  * Shows the Krotri sign-in page and waits for the address it ends at, which carries the sealed vault key.
  * Only browsers known by their signing certificate see that page, and only Android's verified link brings it back here.
  */
-class BrowserSignIn(private val context: Context, private val presence: Presence) {
+class BrowserSignIn(private val context: Context, private val presence: Presence, private val apps: OtherApps) {
     val vault: HostedVault =
         if (BuildConfig.IS_STAGING) HostedVault("vault.staging.krotri.app", "https://id.staging.krotri.app")
         else HostedVault("vault.krotri.app", "https://id.krotri.app")
@@ -76,7 +76,7 @@ class BrowserSignIn(private val context: Context, private val presence: Presence
 
     /** The default browser if it is a known one, else another known one. */
     private fun browser(): String? {
-        val known = BROWSERS.filter { (name, certificate) -> isGenuine(name, certificate) && hasCustomTabs(name) }.keys
+        val known = apps.genuineBrowsers().filter(::hasCustomTabs)
         val page = Intent(Intent.ACTION_VIEW, "https://krotri.com/".toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
         @Suppress("DEPRECATION") // The replacement needs Android 13.
         val usual = context.packageManager.resolveActivity(page, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
@@ -89,27 +89,8 @@ class BrowserSignIn(private val context: Context, private val presence: Presence
         return context.packageManager.queryIntentServices(service, 0).isNotEmpty()
     }
 
-    private fun isGenuine(name: String, certificate: String): Boolean {
-        @Suppress("DEPRECATION")
-        val info = try {
-            context.packageManager.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        }
-        val signers = info?.apkContentsSigners.orEmpty()
-        return signers.isNotEmpty() && signers.all { signer ->
-            MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02X".format(it) } == certificate
-        }
-    }
-
     private companion object {
         /** The page may ask for a new account's email code first. */
         const val MINUTES = 18L
-
-        /** Release certificates, SHA-256. */
-        val BROWSERS = mapOf(
-            "com.android.chrome" to "F0FD6C5B410F25CB25C3B53346C8972FAE30F8EE7411DF910480AD6B2D60DB83",
-            "org.mozilla.firefox" to "A78B62A5165B4494B2FEAD9E76A280D22D937FEE6251AECE599446B2EA319B04",
-        )
     }
 }
