@@ -75,11 +75,16 @@ class ServerTests {
         val master = kdf.derive(password.utf8, email.utf8)
         val stretched = VaultKey.AesHmac(HKDF.expand(master, "enc".utf8), HKDF.expand(master, "mac".utf8))
         val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val asked = post("/identity/accounts/register/send-verification-email", JSON.of(
+            "email" to JSON.Text(email), "name" to JSON.Text("Test"), "receiveMarketingEmails" to JSON.Bool(false),
+        ))
+        // A server that sends no mail answers with what would have been in it.
+        val token = JSON.parse(asked.body).string ?: error("Asking to register: ${asked.status}")
         var body = JSON.of(
             "email" to JSON.Text(email), "name" to JSON.Text("Test"),
             "masterPasswordHash" to JSON.Text(MasterKey(password, email, kdf).loginHash()),
-            "key" to JSON.Text(EncString.encrypt(userKey, SealedContent.BYTES, stretched)),
-            "keys" to JSON.of(
+            "emailVerificationToken" to JSON.Text(token), "userSymmetricKey" to JSON.Text(EncString.encrypt(userKey, SealedContent.BYTES, stretched)),
+            "userAsymmetricKeys" to JSON.of(
                 "publicKey" to JSON.Text(pair.public.encoded.base64),
                 "encryptedPrivateKey" to
                     JSON.Text(EncString.encrypt(pair.private.encoded, SealedContent.BYTES, VaultKey.decode(userKey))),
@@ -90,7 +95,7 @@ class ServerTests {
             is KDF.Argon2id -> body.with("kdf", JSON.Num(1)).with("kdfIterations", JSON.Num(kdf.iterations.toLong()))
                 .with("kdfMemory", JSON.Num(kdf.memoryMiB.toLong())).with("kdfParallelism", JSON.Num(kdf.parallelism.toLong()))
         }
-        val reply = post("/identity/accounts/register", body)
+        val reply = post("/identity/accounts/register/finish", body)
         assertTrue(reply.isSuccess, "Registering: ${reply.status} ${reply.body.decodeToString()}")
     }
 
