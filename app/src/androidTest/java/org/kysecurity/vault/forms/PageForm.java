@@ -3,9 +3,14 @@ package org.kysecurity.vault.forms;
 import android.app.Activity;
 import android.os.Bundle;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 
 /** A small browser: shows one page and says that it is at the address it was given. */
 public class PageForm extends Activity {
@@ -33,6 +38,12 @@ public class PageForm extends Activity {
         page.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
         setContentView(page);
         String address = getIntent().getStringExtra("address");
-        web.loadDataWithBaseURL(address, PAGE, "text/html", "utf-8", address);
+        // Every address answers with the page, so that the web view is really at it, as a browser would be.
+        web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return new WebResourceResponse("text/html", "utf-8", new ByteArrayInputStream(PAGE.getBytes(StandardCharsets.UTF_8)));
+            }
+        });
+        web.loadUrl(address);
     }
 }

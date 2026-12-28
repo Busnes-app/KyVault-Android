@@ -21,6 +21,7 @@ import org.kysecurity.vault.account.HTTPRequest
 import org.kysecurity.vault.account.PasswordSignIn
 import org.kysecurity.vault.account.PhoneInfo
 import org.kysecurity.vault.account.ServerAddress
+import org.kysecurity.vault.model.VaultFile
 import org.kysecurity.vault.tools.OneTimeCode
 
 /**
@@ -140,6 +141,57 @@ class Walkthrough {
         phone.tap("Settings")
         phone.tap("Appearance")
         phone.tap("Light")
+    }
+
+    @Test fun da_filesAndArchive() {
+        unlock()
+        phone.tap("Bicycle lock")
+        phone.tap(By.desc("More"))
+        phone.tap("Archive")
+        phone.find(By.desc("Add to favourites"))
+        phone.tap(By.desc("Back"))
+        phone.gone(By.text("Bicycle lock"))
+        phone.tap(By.desc("Show"))
+        phone.tap("Archive")
+        phone.tap("Bicycle lock")
+        phone.tap(By.desc("More"))
+        phone.tap("Take out of the archive")
+        phone.tap(By.desc("Back"))
+        phone.gone(By.text("Bicycle lock"))
+
+        phone.tap("Settings")
+        phone.tap("Import and export")
+        phone.picture("files")
+        phone.tap("Export the vault")
+        phone.find(By.text("Export without encryption?"))
+        phone.picture("export")
+        phone.find(By.text("Export anyway")).click()
+        phone.find(By.pkg(FILES).text(Pattern.compile("save", Pattern.CASE_INSENSITIVE)).enabled(true)).click()
+        phone.pin()
+        phone.find(By.text("Import and export"))
+        SystemClock.sleep(2000)
+        val name = phone.shell("ls /sdcard/Download").lines().single { it.startsWith("krotri-vault-") }
+        val file = VaultFile.read(phone.shell("cat /sdcard/Download/$name").toByteArray())
+        phone.shell("rm /sdcard/Download/$name")
+        assertEquals(0, file.left)
+        assertEquals("ada@fernmail.test", file.entries.single { it.content.name == "Fern Mail" }.content.username)
+        assertEquals("Travel", file.entries.single { it.content.name == "Harbour Rail" }.folder)
+
+        for (result in listOf("2 items were added.", "Everything in this file is already in your vault.")) {
+            phone.tap("Choose a file")
+            phone.find(By.pkg(FILES).text("import.csv")).click()
+            phone.find(By.text("It holds 2 items."))
+            phone.find(By.text("Import items")).click()
+            phone.find(By.text(result))
+            phone.picture("import")
+            phone.find(By.text("OK")).click()
+        }
+        phone.tap(By.desc("Back"))
+        phone.tap("Vault")
+        phone.type("search", "lighthouse")
+        phone.tap("Lighthouse, north")
+        phone.find(By.text("keeper"))
+        phone.find(By.text("Coast"))
     }
 
     @Test fun e_fillInAnApp() {
@@ -335,6 +387,7 @@ class Walkthrough {
     }
 
     private companion object {
+        const val FILES = "com.google.android.documentsui"
         const val PASSWORD = "correct horse battery"
     }
 }

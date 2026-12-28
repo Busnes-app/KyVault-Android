@@ -90,8 +90,8 @@ private fun <T> List<T>.before(source: Int?, sourceOf: (T) -> Int?): T? =
 private fun wireName(field: String, part: JSON): String =
     if (field == "fingerprint" && part["fingerprint"] == null) "keyFingerprint" else field
 
-internal fun readFields(raw: JSON, kind: ItemKind, key: VaultKey): ItemContent {
-    fun open(value: JSON?): String? = value?.string?.takeIf { it.isNotEmpty() }?.let { EncString.decryptText(it, key) }
+internal fun readFields(raw: JSON, kind: ItemKind, decrypt: (String) -> String): ItemContent {
+    fun open(value: JSON?): String? = value?.string?.takeIf { it.isNotEmpty() }?.let(decrypt)
     val part = raw[kind.field] ?: JSON.Null
     return ItemContent(
         kind = kind,
@@ -122,8 +122,8 @@ internal fun readFields(raw: JSON, kind: ItemKind, key: VaultKey): ItemContent {
 }
 
 /** [raw] with what differs from [old] encrypted again. Everything else keeps its bytes. */
-internal fun ItemContent.writeFields(raw: JSON, old: ItemContent, key: VaultKey, now: Instant): JSON {
-    fun seal(value: String): JSON = if (value.isEmpty()) JSON.Null else JSON.Text(EncString.encrypt(value, key))
+internal fun ItemContent.writeFields(raw: JSON, old: ItemContent, now: Instant, encrypt: (String) -> JSON): JSON {
+    fun seal(value: String): JSON = if (value.isEmpty()) JSON.Null else encrypt(value)
     fun number(value: Int?): JSON = value?.let { JSON.Num(it.toLong()) } ?: JSON.Null
     val empty = JSON.of()
     var out = raw

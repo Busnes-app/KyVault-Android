@@ -1,12 +1,16 @@
 package org.kysecurity.vault.app
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,8 +33,11 @@ import org.kysecurity.vault.account.VaultError
 import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.krotri.KrotriSignIn
 import org.kysecurity.vault.model.ItemContent
+import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.Vault
+import org.kysecurity.vault.model.VaultFile
 import org.kysecurity.vault.model.VaultItem
+import org.kysecurity.vault.model.plain
 
 /**
  * The state of the app: who is signed in, and the vault while it is open. Used on the main thread only.
@@ -199,21 +206,29 @@ class AppModel(private val context: Context) {
 
     fun disappeared() { if (--visibleScreens == 0) left() }
 
+    /** Another screen of the phone that the app itself has opened is no reason to lock, unless it stays for long. */
+    private val lockSeconds: Int
+        get() = maxOf(preferences.lockAfter, if (presence.isAsking || isChoosingFile) PIN_SCREEN_SECONDS else 0)
+
+    /** The phone's own page for choosing a file covers the app. */
+    var isChoosingFile = false
+
     private fun left() {
         leftAt = SystemClock.elapsedRealtime()
         if (phase != Phase.OPEN) return
-        val seconds = preferences.lockAfter
-        if (seconds > 0) LaterJob.schedule(context, LaterJob.LOCK, seconds) else if (!presence.isAsking) lock()
+        val seconds = lockSeconds
+        if (seconds > 0) LaterJob.schedule(context, LaterJob.LOCK, seconds) else lock()
     }
 
-    /** Also asked by [LaterJob]. The phone's own PIN screen is no reason to lock, unless it stays for long. */
+    /** Also asked by [LaterJob]. */
     fun lockIfAway() {
         val away = SystemClock.elapsedRealtime() - (leftAt ?: return)
-        if (away >= maxOf(preferences.lockAfter, if (presence.isAsking) PIN_SCREEN_SECONDS else 0) * 1000L) lock()
+        if (away >= lockSeconds * 1000L) lock()
     }
 
     private fun cameBack() {
         LaterJob.cancel(context, LaterJob.LOCK)
+        isChoosingFile = false
         val left = leftAt ?: return
         lockedByHand = false
         // Leaving locked at once if the person chose that. What is still open here was covered by the PIN screen.
@@ -410,6 +425,8 @@ class AppModel(private val context: Context) {
     suspend fun place(item: VaultItem, folderID: String?, favorite: Boolean): Boolean =
         change { it.placeItem(item.id, folderID, favorite) }
 
+    suspend fun archive(item: VaultItem, isArchived: Boolean): Boolean = change { it.archiveItem(item.id, isArchived) }
+
     suspend fun trash(item: VaultItem): Boolean = removal { it.trashItem(item.id) }
     suspend fun restore(item: VaultItem): Boolean = removal { it.restoreItem(item.id) }
     suspend fun deleteForever(item: VaultItem): Boolean = removal { it.deleteItemForever(item.id) }
@@ -425,6 +442,110 @@ class AppModel(private val context: Context) {
         if (done) sync(force = true)
         return done
     }
+
+    // Files
+
+    /** How many items of a file have been added so far, and of how many. */
+    var importing by mutableStateOf<Pair<Int, Int>?>(null); private set
+
+    /** Writes the vault to the file the person has chosen, readable for anybody. */
+    suspend fun export(to: Uri) = withFile {
+        presence.check("Export your vault")
+        val vault = vault ?: throw VaultError.Cancelled
+        val left = withContext(Dispatchers.IO) {
+            val file = VaultFile.of(vault)
+            val data = file.write()
+            try {
+                context.contentResolver.openOutputStream(to, "wt").use { (it ?: throw IOException()).write(data) }
+            } catch (_: IOException) {
+                throw VaultError.Refused("The file could not be written. Choose another place for it.")
+            }
+            file.left
+        }
+        if (left == 0) show("Exported") else problem = "Exported. $left items are missing because this phone can't read them."
+    }
+
+    suspend fun read(from: Uri): VaultFile? = withFile {
+        withContext(Dispatchers.IO) {
+            val data = try {
+                context.contentResolver.openInputStream(from).use { (it ?: throw IOException()).start(VaultFile.SIZE_LIMIT + 1) }
+            } catch (_: IOException) {
+                throw VaultError.Refused("The file could not be opened.")
+            }
+            if (data.size > VaultFile.SIZE_LIMIT) throw VaultError.Refused("This file is too large.")
+            VaultFile.read(data)
+        }
+    }
+
+    private suspend fun <T> withFile(work: suspend () -> T): T? = try {
+        work()
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        // An app that keeps files can fail in ways of its own.
+        if (error != VaultError.Cancelled) problem = (error as? VaultError)?.text ?: "The file could not be opened."
+        null
+    }
+
+    /** Adds what is not in the vault yet, so that a file can be tried again after a failure. */
+    suspend fun import(file: VaultFile) {
+        val api = api
+        val vault = vault
+        if (importing != null || phase != Phase.OPEN || api == null || vault == null) return
+        val mine = generation
+        val known = vault.items.filter { it.organizationID == null && !it.isDeleted }.mapNotNullTo(HashSet()) { it.content?.known() }
+        val folders = vault.folders.associateTo(HashMap()) { it.name to it.id }
+        var added = 0
+        var refused = file.left
+        var stopped: Exception? = null
+        importing = 0 to file.entries.size
+        try {
+            for ((index, entry) in file.entries.withIndex()) {
+                importing = index to file.entries.size
+                val folder = entry.folder?.let { name -> folders[name] ?: api.saveFolder(vault.folderRequest(name), null).also { folders[name] = it } }
+                for (content in vault.parts(entry.content)) {
+                    if (mine != generation) throw VaultError.Cancelled
+                    if (!known.add(content.known())) continue
+                    try {
+                        val body = withContext(Dispatchers.Default) { vault.saveRequest(content, null, folder, entry.favorite, entry.needsCheck) }
+                        val saved = api.saveItem(body, null)
+                        added += 1
+                        if (entry.isArchived) JSON.parse(saved)["id"]?.string?.let { api.archiveItem(it, true) }
+                    } catch (_: VaultError.Refused) {
+                        refused += 1
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            stopped = error
+        } finally {
+            importing = null
+        }
+        val result = when (added) { 0 -> "Nothing was added."; 1 -> "1 item was added."; else -> "$added items were added." }
+        problem = when {
+            mine != generation -> "The vault was locked before the import was done. $result Import the file again to add the rest."
+            stopped != null -> "${message(stopped)} $result Import the file again to add the rest."
+            refused > 0 -> "$result $refused could not be taken from the file."
+            added == 0 -> "Everything in this file is already in your vault."
+            else -> result
+        }
+        if (mine == generation) sync(force = true)
+    }
+
+    /** At most a little more than [size] bytes. */
+    private fun InputStream.start(size: Int): ByteArray {
+        val read = ByteArrayOutputStream()
+        val piece = ByteArray(64 * 1024)
+        while (read.size() < size) {
+            val count = read(piece)
+            if (count < 0) break
+            read.write(piece, 0, count)
+        }
+        return read.toByteArray()
+    }
+
+    /** What makes two items the same for an import: the rest can have been left out or changed on the way. */
+    private fun ItemContent.known() = plain().copy(history = emptyList(), passkeys = emptyList(), hasPasskey = passkeys.isNotEmpty())
 
     // Small things
 

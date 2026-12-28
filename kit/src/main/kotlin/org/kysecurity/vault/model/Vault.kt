@@ -123,16 +123,16 @@ class Vault private constructor(
             .with("lastKnownRevisionDate", JSON.Text(revision))
         val key = keys.item(cipher)
         val data = SealedItem.text(cipher, item.kind)
-            ?: return content.writeFields(body.with("data", null), old, key, now)
+            ?: return content.writeFields(body.with("data", null), old, now) { JSON.Text(EncString.encrypt(it, key)) }
         val document = content.writeDocument(SealedItem.open(data, key), old, now)
         return body.with("data", JSON.Text(SealedItem.seal(document, key)))
     }
 
     private fun newItem(edited: ItemContent, now: Instant): JSON {
         val old = ItemContent(edited.kind)
-        val content = edited.copy(history = emptyList())
+        val content = edited.plain()
         val body = JSON.of("type" to JSON.Num(edited.kind.number.toLong()), "organizationId" to JSON.Null)
-        if (keys.user !is VaultKey.Cose) return content.writeFields(body, old, keys.user, now)
+        if (keys.user !is VaultKey.Cose) return content.writeFields(body, old, now) { JSON.Text(EncString.encrypt(it, keys.user)) }
         val key = VaultKey.newItemKey()
         val document = content.writeDocument(emptyDocument(edited.kind), old, now)
         return body.with("name", JSON.Null)
@@ -146,6 +146,13 @@ class Vault private constructor(
      */
     fun canTake(passkey: Passkey, item: VaultItem): Boolean =
         item.canTake(passkey) && raw[item.id]?.let { SealedItem.text(it, item.kind) == null } == true
+
+    /** [content] as the new items it takes: see [canTake] for why that can be more than one. */
+    fun parts(content: ItemContent): List<ItemContent> =
+        if (keys.user !is VaultKey.Cose || content.passkeys.isEmpty()) listOf(content)
+        else listOf(content.copy(passkeys = emptyList(), hasPasskey = false)) + content.passkeys.map {
+            ItemContent(ItemKind.LOGIN, content.name, values = mapOf("username" to it.userName), uris = content.uris).adding(it)
+        }
 
     fun folderRequest(name: String): ByteArray = JSON.of("name" to JSON.Text(EncString.encrypt(name, keys.user))).data
 
@@ -170,7 +177,7 @@ class Vault private constructor(
             val content = runCatching {
                 val key = item(cipher)
                 val data = SealedItem.text(cipher, kind)
-                if (data == null) readFields(cipher, kind, key) else readDocument(SealedItem.open(data, key), kind)
+                if (data == null) readFields(cipher, kind) { EncString.decryptText(it, key) } else readDocument(SealedItem.open(data, key), kind)
             }.getOrNull()
             val canEdit = cipher["edit"]?.bool ?: true
             return VaultItem(

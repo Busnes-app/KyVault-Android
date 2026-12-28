@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -103,6 +105,15 @@ fun ItemScreen(model: AppModel, navigator: Navigator, page: Route.Item) {
         }
         MenuButton(Icons.Rounded.MoreVert, "More") { close ->
             if (!item.isDeleted && vault.folders.isNotEmpty()) MenuLine("Folder", Icons.Rounded.Folder) { close(); asksForFolder = true }
+            if (!item.isDeleted) MenuLine(
+                if (item.isArchived) "Take out of the archive" else "Archive",
+                if (item.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive, isEnabled = item.canEdit,
+            ) {
+                close()
+                model.scope.launch {
+                    if (model.archive(item, !item.isArchived)) model.show(if (item.isArchived) "Taken out of the archive" else "Archived")
+                }
+            }
             MenuLine(if (item.isDeleted) "Delete forever" else "Move to trash", Icons.Rounded.Delete, isEnabled = item.canDelete) {
                 close()
                 asksToDelete = true

@@ -67,10 +67,16 @@ class VaultAPI(session: Session, private val transport: Transport, private val s
 
     suspend fun restoreItem(id: String) { call("PUT", "/api/ciphers/${checked(id)}/restore") }
 
+    /** Puts an item into the archive or takes it out. The answer is the item. */
+    suspend fun archiveItem(id: String, isArchived: Boolean): ByteArray =
+        call("PUT", "/api/ciphers/${checked(id)}/" + if (isArchived) "archive" else "unarchive").body
+
     suspend fun deleteItemForever(id: String) { call("DELETE", "/api/ciphers/${checked(id)}") }
 
-    suspend fun saveFolder(body: ByteArray, id: String?) {
-        if (id == null) call("POST", "/api/folders", body) else call("PUT", "/api/folders/${checked(id)}", body)
+    /** Returns the folder's ID. */
+    suspend fun saveFolder(body: ByteArray, id: String?): String {
+        val reply = if (id == null) call("POST", "/api/folders", body) else call("PUT", "/api/folders/${checked(id)}", body)
+        return reply.json["id"]?.string ?: throw VaultError.NotAVault
     }
 
     suspend fun deleteFolder(id: String) { call("DELETE", "/api/folders/${checked(id)}") }

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
@@ -103,6 +104,7 @@ fun SettingsScreen(model: AppModel, navigator: Navigator) {
             Group {
                 ActionLine("Appearance", Icons.Rounded.Palette, trailing = opens) { navigator.open(Route.Appearance) }
                 ActionLine("Folders", Icons.Rounded.Folder, trailing = opens) { navigator.open(Route.Folders) }
+                ActionLine("Import and export", Icons.Rounded.ImportExport, trailing = opens) { navigator.open(Route.Files) }
                 ActionLine("About", Icons.Rounded.Info, trailing = opens) { navigator.open(Route.About) }
             }
         }

@@ -29,6 +29,7 @@ class Phone : TestWatcher() {
 
     fun picture(name: String) {
         device.waitForIdle()
+        SystemClock.sleep(500) // One page fades into the next.
         device.takeScreenshot(File(pictures, "$name.png"))
     }
 

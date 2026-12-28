@@ -82,6 +82,7 @@ sealed interface Route {
     data object SignInAgain : Route
     data object Appearance : Route
     data object Folders : Route
+    data object Files : Route
     data object About : Route
 }
 
@@ -242,6 +243,7 @@ private fun Opened(model: AppModel) {
             Route.SignInAgain -> SignInAgain(model) { navigator.close(Route.SignInAgain) }
             Route.Appearance -> AppearanceScreen(model.preferences, navigator::back)
             Route.Folders -> FoldersScreen(model, navigator::back)
+            Route.Files -> FilesScreen(model, navigator::back)
             Route.About -> AboutScreen(navigator)
         }
     }

@@ -57,6 +57,12 @@ if [ -n "$failed" ]; then collect; exit 1; fi
 part b_findAndShow
 part c_addAndChange
 part d_lockAndLook
+printf '%s\r\n' 'folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp' \
+  'Coast,1,login,"Lighthouse, north","Two lines
+and ""quotes""",Boat: 7,0,https://lighthouse.example.test,keeper,import-Secret-1,' \
+  ',,note,Tide table,High at noon,,0,,,,' > "$out/import.csv"
+adb push "$out/import.csv" /sdcard/Download/import.csv
+part da_filesAndArchive
 part e_fillInAnApp
 part f_fillInABrowser
 part fa_passkeys
@@ -70,7 +76,7 @@ part j_secondStep
 collect
 
 # Nothing of the vault may be in the log of the phone. The test tool itself writes down what it types and looks for.
-if grep -vE ' D/(UiDevice|UiObject2)\( *[0-9]+\): ' "$out/logcat.txt" | grep -E 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|only-Secret-1|correct horse battery'; then
+if grep -vE ' D/(UiDevice|UiObject2)\( *[0-9]+\): ' "$out/logcat.txt" | grep -E 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|import-Secret-1|only-Secret-1|correct horse battery'; then
   echo "Contents of the vault are in the log." >&2
   exit 1
 fi

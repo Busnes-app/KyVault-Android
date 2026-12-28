@@ -44,8 +44,10 @@ import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.LoginURI
 import org.kysecurity.vault.model.Passkey
 import org.kysecurity.vault.model.Vault
+import org.kysecurity.vault.model.VaultFile
 import org.kysecurity.vault.model.adding
 import org.kysecurity.vault.model.passkeys
+import org.kysecurity.vault.model.plain
 import org.kysecurity.vault.tools.OneTimeCode
 
 /**
@@ -195,7 +197,25 @@ class ServerTests {
             assertEquals(listOf(passkey), it.passkeys("mail.example.test").map { kept -> kept.copy(source = null) })
         }
 
-        person.api.saveFolder(person.vault().folderRequest("Travel"), null)
+        suspend fun kept() = person.vault().items.single { it.id == made.id }
+        person.api.archiveItem(made.id, true)
+        assertTrue(kept().isArchived)
+        change { copy(notes = "Changed in the archive") }
+        assertTrue(kept().isArchived)
+        person.api.archiveItem(made.id, false)
+        assertFalse(kept().isArchived)
+
+        // What an export holds comes back the same as new items.
+        val file = VaultFile.read(VaultFile.of(person.vault()).write())
+        assertEquals(0, file.left)
+        for (entry in file.entries) {
+            val copy = person.add(entry.content, null, entry.favorite, entry.needsCheck)
+            assertEquals(entry.content, person.vault().items.single { it.id == copy.id }.content!!.plain())
+            person.api.deleteItemForever(copy.id)
+        }
+
+        val folderID = person.api.saveFolder(person.vault().folderRequest("Travel"), null)
+        assertEquals(folderID, person.vault().folders.single().id)
         val folder = person.vault().folders.single()
         assertEquals("Travel", folder.name)
         person.api.placeItem(made.id, folder.id, true)
