@@ -8,6 +8,7 @@ import org.kysecurity.vault.crypto.CryptoError
 import org.kysecurity.vault.crypto.EncString
 import org.kysecurity.vault.crypto.RSAKey
 import org.kysecurity.vault.crypto.SealedContent
+import org.kysecurity.vault.crypto.SealedFile
 import org.kysecurity.vault.crypto.SealedItem
 import org.kysecurity.vault.crypto.VaultKey
 
@@ -26,7 +27,7 @@ class VaultItem internal constructor(
     val canEdit: Boolean,
     val canSeeSecrets: Boolean,
     val canDelete: Boolean,
-    val attachments: Int,
+    val files: List<VaultAttachment>,
     val created: Instant?,
     val changed: Instant?,
     /** The server's own words for [changed], which a save has to repeat exactly. */
@@ -60,6 +61,12 @@ class VaultItem internal constructor(
 
     fun matches(search: String): Boolean = folded(search).let { wanted -> searchable.any { wanted in it } }
 
+    /** This item as somebody saw it who began to edit it at [revision]. */
+    internal fun at(revision: String?) = if (revision == this.revision) this else VaultItem(
+        id, kind, content, organizationID, folderID, isFavorite, needsCheck, isDeleted, isArchived, canEdit, canSeeSecrets,
+        canDelete, files, created, changed, revision,
+    )
+
     override fun toString() = "VaultItem"
 }
 
@@ -67,6 +74,11 @@ private val marks = Regex("\\p{Mn}+")
 
 /** Without case and accents, so that `Muller` finds `Müller`. */
 private fun folded(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKD).replace(marks, "").lowercase()
+
+/** A file attached to an item. [name] is null when this app can't open it. [size] is what the server keeps, a little more than the file. */
+data class VaultAttachment(val id: String, val name: String?, val size: Long?) {
+    override fun toString() = "VaultAttachment"
+}
 
 data class VaultFolder(val id: String, val name: String)
 
@@ -89,6 +101,16 @@ class Vault private constructor(
         val items = sorted(items.filter { it.id != item.id } + item, VaultItem::name)
         return Vault(userID, email, items, folders, organizations, raw + (item.id to cipher), keys) to item
     }
+
+    /** The contents of a file of [item], from what the server keeps. */
+    fun open(file: VaultAttachment, item: VaultItem, sealed: ByteArray): ByteArray {
+        val cipher = raw[item.id] ?: throw CryptoError.malformed()
+        val entry = cipher["attachments"]?.array?.firstOrNull { it["id"]?.string == file.id } ?: throw CryptoError.malformed()
+        return SealedFile.open(sealed, keys.file(cipher, entry))
+    }
+
+    /** What [draft] was begun on, so that a save still notices changes made since. Null for a new item, or when it is gone. */
+    fun base(draft: Draft): VaultItem? = items.firstOrNull { it.id == draft.itemID }?.at(draft.revision)
 
     /**
      * The body that saves a new personal item ([base] null) or a change to [base], the item as it was when the person
@@ -187,11 +209,24 @@ class Vault private constructor(
                 isArchived = cipher["archivedDate"]?.string != null, canEdit = canEdit,
                 canSeeSecrets = cipher["viewPassword"]?.bool ?: true,
                 canDelete = cipher["permissions"]?.get("delete")?.bool ?: canEdit,
-                attachments = cipher["attachments"]?.array?.size ?: 0,
+                files = files(cipher),
                 created = cipher["creationDate"]?.string?.let(::vaultDate),
                 changed = cipher["revisionDate"]?.string?.let(::vaultDate),
                 revision = cipher["revisionDate"]?.string,
             )
+        }
+
+        /** What the older ones have no key of their own for, this app does not open. */
+        fun file(cipher: JSON, file: JSON): VaultKey {
+            val sealed = file["key"]?.string?.takeIf(String::isNotEmpty) ?: throw CryptoError.unsupported()
+            return VaultKey.decode(EncString.decrypt(sealed, item(cipher)))
+        }
+
+        private fun files(cipher: JSON): List<VaultAttachment> = cipher["attachments"]?.array.orEmpty().mapNotNull { file ->
+            val id = file["id"]?.string ?: return@mapNotNull null
+            val name = runCatching { EncString.decryptText(file["fileName"]!!.string!!, item(cipher)) }.getOrNull()
+            val size = file["size"].let { (it as? JSON.Num)?.value ?: it?.string?.toLongOrNull() }
+            VaultAttachment(id, name?.takeIf { runCatching { file(cipher, file) }.isSuccess }, size)
         }
 
         /**
@@ -228,6 +263,24 @@ class Vault private constructor(
     }
 
     companion object {
+        /** The answer to a sync, with the answer to a later change of one item in it. */
+        fun putting(answer: ByteArray, into: ByteArray): ByteArray {
+            val cipher = JSON.parse(answer)
+            val id = cipher["id"]?.string ?: throw CryptoError.malformed()
+            return changing(into) { ciphers ->
+                if (ciphers.none { it["id"]?.string == id }) ciphers + cipher
+                else ciphers.map { if (it["id"]?.string == id) cipher else it }
+            }
+        }
+
+        fun removing(id: String, from: ByteArray): ByteArray = changing(from) { ciphers -> ciphers.filter { it["id"]?.string != id } }
+
+        private fun changing(sync: ByteArray, edit: (List<JSON>) -> List<JSON>): ByteArray {
+            val all = JSON.parse(sync)
+            val ciphers = all["ciphers"]?.array ?: throw CryptoError.malformed()
+            return all.with("Ciphers", null).with("ciphers", JSON.Arr(edit(ciphers))).data
+        }
+
         /**
          * [isNew]: this comes from the server and is about to replace the copy on this phone. It is refused when most
          * of it is encrypted with another key, so that a readable copy never gives way to one nobody can read here.

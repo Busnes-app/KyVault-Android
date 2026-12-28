@@ -31,7 +31,7 @@ adb shell locksettings set-pin 1234 < /dev/null
 
 for name in $package $package.test; do adb uninstall "$name" > /dev/null 2>&1 || true; done
 ADB_LIMIT=180 adb install app/build/outputs/apk/debug/app-debug.apk
-ADB_LIMIT=180 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+ADB_LIMIT=180 adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 sh scripts/emulator-ready.sh windows
 
 collect() {
@@ -64,14 +64,19 @@ and ""quotes""",Boat: 7,0,https://lighthouse.example.test,keeper,import-Secret-1
 adb push "$out/import.csv" /sdcard/Download/import.csv
 part da_filesAndArchive
 part db_largeText
+adb shell pm disable $package.test/org.kysecurity.vault.forms.PageForm < /dev/null
 part e_fillInAnApp
+adb shell pm enable $package.test/org.kysecurity.vault.forms.PageForm < /dev/null
 part f_fillInABrowser
 part fa_passkeys
 adb shell cmd connectivity airplane-mode enable < /dev/null
 part g_offline
 adb shell cmd connectivity airplane-mode disable < /dev/null
 for _ in $(seq 30); do adb shell ping -c 1 -W 1 10.0.2.2 < /dev/null > /dev/null 2>&1 && break; sleep 1; done
+part ga_draft
 part h_signInAgain
+part ha_withoutSession
+part hb_damagedKey
 part i_signOut
 part j_secondStep
 collect

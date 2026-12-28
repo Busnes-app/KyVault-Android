@@ -50,8 +50,8 @@ class HTTPTests {
             assertEquals(200, reply.status)
             assertTrue(reply.body.contentEquals(ByteArray(size) { 7 }))
         }
-        refuses(VaultError.Refused("The vault is too large for this app.")) { get("/size/1001") }
-        refuses(VaultError.Refused("The vault is too large for this app.")) { get("/size/900000") }
+        refuses(VaultError.Refused("This is too large for the app.")) { get("/size/1001") }
+        refuses(VaultError.Refused("This is too large for the app.")) { get("/size/900000") }
         refuses(VaultError.Unreachable) { client.send(HTTPRequest("GET", "http://127.0.0.1:1/")) }
     }
 

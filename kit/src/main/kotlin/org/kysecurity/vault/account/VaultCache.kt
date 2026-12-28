@@ -16,6 +16,7 @@ import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.crypto.from
 import org.kysecurity.vault.crypto.randomBytes
 import org.kysecurity.vault.crypto.utf8
+import org.kysecurity.vault.model.Draft
 
 /** The key that opens the vault, and the name under which this phone keeps it. */
 class StoredKey(val key: VaultKey, val id: UUID = UUID.randomUUID())
@@ -36,18 +37,22 @@ fun replaceFile(file: File, data: ByteArray) {
  * The copy of the vault for use without a connection: the server's answer as it came, where every item is already
  * encrypted, sealed again as a whole because it also names folders, organisations and dates.
  * In front stands the name of the key that opens it.
+ *
+ * Beside it lies what the person has begun to write and not saved yet, sealed for the same user key.
  */
 class VaultCache(directory: File) {
     class Content(val sync: ByteArray, val revision: Long, val date: Instant = Instant.now())
 
     private val file = File(directory, "vault.sealed")
+    private val draft = File(directory, "draft.sealed")
+    private val erasing = File(directory, "erasing")
 
     fun save(content: Content, key: StoredKey) {
         val id = bytes(key.id)
         val plain = ByteBuffer.allocate(16 + content.sync.size)
             .putLong(content.revision).putLong(content.date.toEpochMilli()).put(content.sync).array()
         val nonce = randomBytes(NONCE_BYTES)
-        replaceFile(file, id + nonce + AES.sealGCM(plain, key(key.key), nonce, LABEL + id))
+        replaceFile(file, id + nonce + AES.sealGCM(plain, key(key.key, LABEL), nonce, LABEL + id))
     }
 
     /** Which key opens the copy. Null when there is none; throws when the phone can't say. */
@@ -68,7 +73,7 @@ class VaultCache(directory: File) {
         val id = bytes(key.id)
         if (data.size < ID_BYTES + NONCE_BYTES || !data.copyOf(ID_BYTES).contentEquals(id)) null else {
             val nonce = data.copyOfRange(ID_BYTES, ID_BYTES + NONCE_BYTES)
-            val plain = AES.openGCM(data.from(ID_BYTES + NONCE_BYTES), key(key.key), nonce, LABEL + id)
+            val plain = AES.openGCM(data.from(ID_BYTES + NONCE_BYTES), key(key.key, LABEL), nonce, LABEL + id)
             ByteBuffer.wrap(plain).run { Content(plain.from(16), long, Instant.ofEpochMilli(long)) }
         }
     } catch (_: IOException) {
@@ -77,18 +82,52 @@ class VaultCache(directory: File) {
         null
     }
 
+    /** Null takes it away. It is bound to the user key itself, which a repeated sign-in brings back under a new name. */
+    fun saveDraft(content: Draft?, key: StoredKey) {
+        if (content == null) return removeDraft()
+        val nonce = randomBytes(NONCE_BYTES)
+        replaceFile(draft, nonce + AES.sealGCM(content.encode(), key(key.key, DRAFT), nonce, DRAFT))
+    }
+
+    /** Null when there is none this key opens. What can't be opened is left where it is. */
+    fun loadDraft(key: StoredKey): Draft? = try {
+        val data = draft.readBytes()
+        if (data.size < NONCE_BYTES) null
+        else Draft.decode(AES.openGCM(data.from(NONCE_BYTES), key(key.key, DRAFT), data.copyOf(NONCE_BYTES), DRAFT))
+    } catch (_: IOException) {
+        null
+    } catch (_: CryptoError) {
+        null
+    }
+
+    val hasDraft: Boolean get() = draft.exists()
+
+    fun removeDraft() {
+        draft.delete()
+        File(draft.path + ".next").delete()
+    }
+
+    /** The person's sign-out has begun. Should the app end before it is done, the next start finishes it. */
+    val isErasing: Boolean get() = erasing.exists()
+
+    /** Said before anything is erased. That it can't be written is no reason not to erase. */
+    fun beginErasing() { try { erasing.createNewFile() } catch (_: IOException) {} }
+
     fun erase() {
         file.delete()
         File(file.path + ".next").delete()
+        removeDraft()
+        erasing.delete()
     }
 
     private fun bytes(id: UUID) =
         ByteBuffer.allocate(ID_BYTES).putLong(id.mostSignificantBits).putLong(id.leastSignificantBits).array()
 
-    private fun key(userKey: VaultKey) = HKDF.derive(userKey.encoded, ByteArray(0), LABEL)
+    private fun key(userKey: VaultKey, label: ByteArray) = HKDF.derive(userKey.encoded, ByteArray(0), label)
 
     private companion object {
         val LABEL = "krotri-vault/cache/v1".utf8
+        val DRAFT = "krotri-vault/draft/v1".utf8
         const val ID_BYTES = 16
         const val NONCE_BYTES = 12
     }

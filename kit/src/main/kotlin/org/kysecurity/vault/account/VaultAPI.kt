@@ -1,5 +1,6 @@
 package org.kysecurity.vault.account
 
+import java.net.URI
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -7,10 +8,12 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.kysecurity.vault.crypto.utf8
 import org.kysecurity.vault.model.JSON
+import org.kysecurity.vault.model.vaultDate
 
 /**
  * The calls to one vault server for one sign-in. [save] keeps changed tokens before they are used: the server may
@@ -51,10 +54,41 @@ class VaultAPI(session: Session, private val transport: Transport, private val s
     suspend fun saveItem(body: ByteArray, id: String?): ByteArray {
         if (id == null) return call("POST", "/api/ciphers", body).body
         val path = "/api/ciphers/${checked(id)}"
-        // Servers let a save from a version up to a second older pass. This one asks for the very same version.
-        val current = call("GET", path).json["revisionDate"]?.string
-        if (current == null || JSON.parse(body)["lastKnownRevisionDate"]?.string != current) throw VaultError.ChangedElsewhere
+        val known = JSON.parse(body)["lastKnownRevisionDate"]?.string?.let(::vaultDate) ?: throw VaultError.ChangedElsewhere
+        // Servers let a save from a version up to a second older pass. So this one asks for the very same version, once it
+        // is old enough: whoever changes it after that answer makes one the server itself no longer takes for this one.
+        val answered = isStillCurrent(path, body)
+        if (answered == null || answered < known.plusSeconds(SETTLED)) {
+            delay(SETTLED * 1000)
+            isStillCurrent(path, body)
+        }
         return call("PUT", path, body).body
+    }
+
+    /** When the server said so. */
+    private suspend fun isStillCurrent(path: String, body: ByteArray): Instant? {
+        val reply = call("GET", path)
+        val current = reply.json["revisionDate"]?.string
+        if (current == null || JSON.parse(body)["lastKnownRevisionDate"]?.string != current) throw VaultError.ChangedElsewhere
+        return reply.date
+    }
+
+    /** The item as the server has it now. */
+    suspend fun item(id: String): ByteArray = call("GET", "/api/ciphers/${checked(id)}").body
+
+    /** A file of an item, still encrypted. */
+    suspend fun attachment(itemID: String, id: String): ByteArray {
+        if (!FILE_FORM.matches(id)) throw VaultError.NotAVault
+        val link = call("GET", "/api/ciphers/${checked(itemID)}/attachment/$id").json["url"]?.string
+        val url = link?.let { runCatching { URI(it) }.getOrNull() } ?: throw VaultError.NotAVault
+        // A server that keeps the files itself may know itself by another name than this phone does. Any other place gets
+        // no token: the link alone opens the file there.
+        val place = if (url.rawPath.orEmpty().startsWith("/attachments/")) {
+            session.server.origin + url.rawPath + url.rawQuery?.let { "?$it" }.orEmpty()
+        } else if (url.scheme.equals("https", ignoreCase = true)) link else throw VaultError.NotAVault
+        val reply = transport(HTTPRequest("GET", place, timeoutSeconds = 600))
+        return if (reply.isSuccess) reply.body else throw if (reply.status >= 500 || reply.status == 429) VaultError.Busy
+            else VaultError.Refused("The server did not hand over this file.")
     }
 
     /** The folder and the star are the person's own, so they change without the right to edit. */
@@ -164,6 +198,10 @@ class VaultAPI(session: Session, private val transport: Transport, private val s
         fun checked(id: String): String =
             if (UUID_FORM.matches(id)) id else throw VaultError.NotAVault
 
+        /** Seconds after which two versions can't be mistaken for each other, when both dates are cut to whole seconds. */
+        private const val SETTLED = 2L
+
+        private val FILE_FORM = Regex("[0-9A-Za-z-]{1,64}")
         private val UUID_FORM = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
         fun isUUID(text: String): Boolean = UUID_FORM.matches(text) && UUID.fromString(text).toString() == text

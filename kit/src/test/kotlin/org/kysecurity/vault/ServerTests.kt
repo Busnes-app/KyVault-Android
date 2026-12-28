@@ -11,6 +11,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -122,6 +123,28 @@ class ServerTests {
         suspend fun add(content: ItemContent, folderID: String? = null, favorite: Boolean = false, needsCheck: Boolean = false) =
             vault().let { it.replacing(api.saveItem(it.saveRequest(content, null, folderID, favorite, needsCheck), null)).second }
 
+        /** Adds a file the way a web vault does. Returns its ID. */
+        suspend fun attach(itemID: String, name: String, content: ByteArray): String {
+            val fileKey = randomBytes(64)
+            val raw = JSON.parse(api.item(itemID))
+            val itemKey = raw["key"]?.string?.let { VaultKey.decode(EncString.decrypt(it, key)) } ?: key
+            val sealed = sealFile(content, VaultKey.decode(fileKey) as VaultKey.AesHmac)
+            val entry = api.call("POST", "/api/ciphers/$itemID/attachment/v2", JSON.of(
+                "key" to JSON.Text(EncString.encrypt(fileKey, SealedContent.BYTES, itemKey)),
+                "fileName" to JSON.Text(EncString.encrypt(name.utf8, SealedContent.TEXT, itemKey)),
+                "fileSize" to JSON.Num(sealed.size.toLong()), "adminRequest" to JSON.Bool(false),
+            ).data).json
+            val line = "file-boundary"
+            val body = "--$line\r\nContent-Disposition: form-data; name=\"data\"; filename=\"file\"\r\n".utf8 +
+                "Content-Type: application/octet-stream\r\n\r\n".utf8 + sealed + "\r\n--$line--\r\n".utf8
+            val reply = transport(
+                VaultAPI.request("POST", server.origin + "/api" + entry["url"]!!.string!!)
+                    .header("Authorization", "Bearer ${api.session.accessToken}").body("multipart/form-data; boundary=$line", body),
+            )
+            assertTrue(reply.isSuccess, "Uploading: ${reply.status}")
+            return entry["attachmentId"]!!.string!!
+        }
+
         /** Turns on codes from an authenticator app and returns its key. */
         suspend fun useCodes(): String {
             val hash = JSON.Text(MasterKey(password, email, KDF.PBKDF2(600_000)).loginHash())
@@ -158,7 +181,7 @@ class ServerTests {
             )
             val saved = runCatching { person.add(written) }
             if (kind == ItemKind.BANK_ACCOUNT && saved.exceptionOrNull() is VaultError.Refused) {
-                println("The server does not know bank accounts: ${saved.exceptionOrNull()?.message}")
+                println("The server does not know bank accounts: ${(saved.exceptionOrNull() as VaultError).text}")
                 continue
             }
             val read = person.vault().items.single { it.id == saved.getOrThrow().id }.content!!
@@ -195,6 +218,17 @@ class ServerTests {
         person.vault().items.single { it.id == made.id }.let {
             assertEquals("ada.l", it.content!!.username)
             assertEquals(listOf(passkey), it.passkeys("mail.example.test").map { kept -> kept.copy(source = null) })
+        }
+
+        // A file opens, and stays with the login when it is edited.
+        val content = randomBytes(70_000)
+        val fileID = person.attach(made.id, "Ticket ä.pdf", content)
+        change { with("username", "ada.m") }
+        person.vault().let { vault ->
+            val item = vault.items.single { it.id == made.id }
+            assertEquals(listOf("Ticket ä.pdf"), item.files.map { it.name })
+            assertEquals(fileID, item.files.single().id)
+            assertArrayEquals(content, vault.open(item.files.single(), item, person.api.attachment(item.id, fileID)))
         }
 
         suspend fun kept() = person.vault().items.single { it.id == made.id }
@@ -274,7 +308,8 @@ class ServerTests {
             login("Fern Mail", "ada@fernmail.test", "Quiet-Harbour-52", "https://fernmail.test").with("totp", "JBSWY3DPEHPK3PXP"),
             favorite = true,
         )
-        walker.add(login("Harbour Rail", "ada.l", "ticket-Lantern-7", "https://rail.example.test"), travel)
+        val rail = walker.add(login("Harbour Rail", "ada.l", "ticket-Lantern-7", "https://rail.example.test"), travel)
+        walker.attach(rail.id, "Season-ticket.txt", "Coach 7, seat 52".utf8)
         walker.add(login("Test Form", "form-person", "form-Secret-1", "androidapp://org.kysecurity.vault.dev.test"))
         walker.add(login("Web Form", "web-person", "web-Secret-1", "https://form.example.test"))
         walker.add(login("Locked Drawer", "ada", "drawer-Secret-1", "https://drawer.example.test"), needsCheck = true)

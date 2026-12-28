@@ -4,14 +4,17 @@ enum class SecondFactor(internal val number: Int) { AUTHENTICATOR(0), EMAIL(1), 
 
 /** What can go wrong, in words a person can act on. */
 sealed class VaultError(text: String) : Exception(text, null, false, false) {
-    val text: String get() = message.orEmpty()
+    open val text: String get() = message.orEmpty()
 
     data object Unreachable : VaultError("Could not reach the server. Check your connection and try again.")
     data object Busy : VaultError("The server is busy. Try again in a moment.")
     data object NotAVault : VaultError("There is no vault server at this address. Check the address and try again.")
 
-    /** The server's own words. */
-    data class Refused(val words: String) : VaultError(words)
+    /** The server's own words. They are for the person's eyes: who can say what a server puts into them, so no log gets them. */
+    data class Refused(val words: String) : VaultError("Refused.") {
+        override val text: String get() = words
+        override fun toString() = "Refused"
+    }
 
     /** The server wants a code. Empty: only ways this app does not have. */
     data class NeedsCode(val ways: List<SecondFactor>) : VaultError(
@@ -41,6 +44,10 @@ sealed class VaultError(text: String) : Exception(text, null, false, false) {
     /** The server's vault is encrypted with another key than this phone holds. */
     data object OtherKey : VaultError(
         "The vault on the server is encrypted with another key, so the copy on this phone was left as it was. Sign in again to get the new key."
+    )
+    /** Another person's vault, or one whose key can't say whose it is, lies on this phone without a sign-in. */
+    data object KeptVault : VaultError(
+        "This phone still holds a vault that can't be opened with this account. Sign in with the account it belongs to, or sign out here first. That erases it from this phone."
     )
     data object Unfinished : VaultError("Sign-in didn't finish. Try again.")
     data object NoScreenLock : VaultError("Set a screen lock for this phone in Settings first. It protects your vault.")

@@ -12,9 +12,11 @@ import org.kysecurity.vault.account.HTTPRequest
 import org.kysecurity.vault.account.ServerAddress
 import org.kysecurity.vault.account.Session
 import org.kysecurity.vault.account.Transport
+import org.kysecurity.vault.crypto.AES
 import org.kysecurity.vault.crypto.CryptoError
 import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.crypto.fromBase64
+import org.kysecurity.vault.crypto.hmacSHA256
 import org.kysecurity.vault.crypto.randomBytes
 import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.Vault
@@ -73,8 +75,15 @@ class FakeServer(private val answer: (HTTPRequest, Int) -> HTTPReply) {
     }
 }
 
-fun reply(status: Int, json: JSON = JSON.of()) = HTTPReply(status, json.data)
+fun reply(status: Int, json: JSON = JSON.of(), date: Instant? = null) = HTTPReply(status, json.data, date)
 
 fun session(refresh: String? = "old-refresh", expires: Instant = Instant.now().plusSeconds(3600), token: String = "old") = Session(
     ServerAddress.typed("vault.example.test")!!, "a@example.test", null, "d", token, expires, refresh, isKrotri = false,
 )
+
+/** An attached file, sealed as a web vault does it. */
+fun sealFile(content: ByteArray, key: VaultKey.AesHmac): ByteArray {
+    val iv = randomBytes(16)
+    val body = AES.sealCBC(content, key.encryption, iv)
+    return byteArrayOf(2) + iv + hmacSHA256(key.mac, iv + body) + body
+}

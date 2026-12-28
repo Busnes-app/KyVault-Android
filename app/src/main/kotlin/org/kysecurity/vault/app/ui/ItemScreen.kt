@@ -1,5 +1,12 @@
 package org.kysecurity.vault.app.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.text.format.Formatter
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -44,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -76,6 +85,7 @@ import org.kysecurity.vault.app.AppModel
 import org.kysecurity.vault.model.CustomField
 import org.kysecurity.vault.model.ItemContent
 import org.kysecurity.vault.model.ItemField
+import org.kysecurity.vault.model.VaultAttachment
 import org.kysecurity.vault.model.VaultItem
 import org.kysecurity.vault.tools.OneTimeCode
 
@@ -130,6 +140,7 @@ fun ItemScreen(model: AppModel, navigator: Navigator, page: Route.Item) {
             Group { Line { Text("This phone can't read this item. Open it in the web vault.", color = LocalPalette.current.secondary) } }
         } else if (!isOpen) item { CheckFirst(model, page) }
         else details(item, content, model, showsHistory) { showsHistory = it }
+        if (isOpen && item.files.isNotEmpty()) item { Files(model, item) }
         item { Facts(item) }
     }
 
@@ -241,13 +252,58 @@ private fun LazyListScope.details(
 @Composable
 private fun Facts(item: VaultItem) {
     val facts = listOfNotNull(item.changed?.let { "Changed" to it }, item.created?.let { "Created" to it })
-    if (item.attachments == 0 && facts.isEmpty()) return
-    Group {
-        if (item.attachments > 0) Line {
-            Icon(Icons.Rounded.AttachFile, null, tint = LocalPalette.current.secondary)
-            Text((if (item.attachments == 1) "1 file" else "${item.attachments} files") + " in the web vault")
+    if (facts.isEmpty()) return
+    Group { for ((title, date) in facts) FactLine(title, shown(date)) }
+}
+
+/** A file is written to a place the person chooses, and opened from there. No readable copy stays in this app. */
+@Composable
+private fun Files(model: AppModel, item: VaultItem) {
+    val context = LocalContext.current
+    var wanted by remember { mutableStateOf<VaultAttachment?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<Uri?>(null) }
+    val create = rememberLauncherForActivityResult(CreateDocument("*/*")) { place ->
+        val file = wanted
+        if (place != null && file != null) model.scope.launch {
+            isBusy = true
+            if (model.save(file, item, place)) saved = place
+            isBusy = false
         }
-        for ((title, date) in facts) FactLine(title, shown(date))
+    }
+    Group("Files") {
+        for (file in item.files) {
+            val name = file.name
+            Line(Modifier.tagged("file"), if (name == null || isBusy) null else ({
+                wanted = file
+                model.chooseFile { create.launch(name.map { if (it == '/' || it.isISOControl()) '_' else it }.joinToString("")) }
+            })) {
+                Icon(Icons.Rounded.AttachFile, null, tint = LocalPalette.current.secondary)
+                Column(Modifier.weight(1f)) {
+                    Text(name ?: "Open this file in the web vault")
+                    file.size?.let {
+                        Text(
+                            Formatter.formatShortFileSize(context, it), color = LocalPalette.current.secondary,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                if (isBusy && wanted == file) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else if (name != null) Icon(Icons.Rounded.Download, "Save", tint = LocalPalette.current.secondary)
+            }
+        }
+    }
+    saved?.let { place ->
+        Question("File saved", "It is no longer encrypted there. Delete it when you don't need it any more.", "Open", { saved = null }) {
+            val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(wanted?.name.orEmpty().substringAfterLast('.', "").lowercase())
+            try {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(place, type ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                )
+            } catch (_: ActivityNotFoundException) {
+                model.problem = "This phone has no app that opens this file."
+            }
+        }
     }
 }
 

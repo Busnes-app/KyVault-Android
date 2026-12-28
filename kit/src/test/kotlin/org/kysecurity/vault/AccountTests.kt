@@ -187,11 +187,58 @@ class AccountTests {
         val id = UUID.randomUUID().toString()
         val body = JSON.of("lastKnownRevisionDate" to JSON.Text("2026-12-01T10:00:00.1Z")).data
         for ((current, passes) in listOf("2026-12-01T10:00:00.1Z" to true, "2026-12-01T10:00:00.9Z" to false, null to false)) {
-            val server = FakeServer { _, _ -> reply(200, JSON.of("revisionDate" to JSON.optional(current))) }
+            val server = FakeServer { _, _ -> reply(200, JSON.of("revisionDate" to JSON.optional(current)), Instant.now()) }
             val api = VaultAPI(session(), server.transport) {}
             if (passes) runBlocking { api.saveItem(body, id) } else refuses(VaultError.ChangedElsewhere) { api.saveItem(body, id) }
             assertEquals(if (passes) listOf("GET", "PUT") else listOf("GET"), server.requests.map { it.method })
         }
+    }
+
+    /** The server itself takes a version up to a second old for the newest one. */
+    @Test fun anEditOfAVeryNewVersionWaits() {
+        val id = UUID.randomUUID().toString()
+        val made = Instant.now().toString()
+        val body = JSON.of("lastKnownRevisionDate" to JSON.Text(made)).data
+        for (isChanged in listOf(false, true)) {
+            val server = FakeServer { _, count ->
+                reply(200, JSON.of("revisionDate" to JSON.Text(if (isChanged && count > 1) made.replace("Z", "1Z") else made)), Instant.parse(made))
+            }
+            val api = VaultAPI(session(), server.transport) {}
+            if (isChanged) refuses(VaultError.ChangedElsewhere) { api.saveItem(body, id) } else runBlocking { api.saveItem(body, id) }
+            assertEquals(if (isChanged) listOf("GET", "GET") else listOf("GET", "GET", "PUT"), server.requests.map { it.method })
+        }
+    }
+
+    /** The token goes to the person's server only, and a file never comes over an open line. */
+    @Test fun filesComeFromWhereTheServerSays() {
+        val id = UUID.randomUUID().toString()
+        fun ask(link: String): List<HTTPRequest> {
+            val server = FakeServer { _, count -> if (count == 1) reply(200, JSON.of("url" to JSON.Text(link))) else HTTPReply(200, "file".utf8) }
+            val api = VaultAPI(session(), server.transport) {}
+            assertEquals("file", runBlocking { api.attachment(id, "abc123") }.decodeToString())
+            return server.requests.toList()
+        }
+        ask("http://inner.test:8080/attachments/$id/abc123?token=x").let {
+            assertEquals("https://vault.example.test/attachments/$id/abc123?token=x", it[1].url)
+            assertTrue(it[1].headers.keys.none { name -> name.equals("Authorization", ignoreCase = true) })
+        }
+        ask("https://files.example.test/one?sig=y").let {
+            assertEquals("https://files.example.test/one?sig=y", it[1].url)
+            assertTrue(it[1].headers.keys.none { name -> name.equals("Authorization", ignoreCase = true) })
+        }
+        for (link in listOf("http://files.example.test/one", "file:///etc/hosts", "nothing")) {
+            val server = FakeServer { _, _ -> reply(200, JSON.of("url" to JSON.Text(link))) }
+            refuses(VaultError.NotAVault) { VaultAPI(session(), server.transport) {}.attachment(id, "abc123") }
+            assertEquals(1, server.requests.size)
+        }
+        refuses(VaultError.NotAVault) { VaultAPI(session(), FakeServer { _, _ -> reply(200) }.transport) {}.attachment(id, "../x") }
+    }
+
+    @Test fun wordsOfAServerStayOutOfErrors() {
+        val error = VaultError.Refused("secret words")
+        assertEquals("secret words", error.text)
+        assertFalse(error.toString().contains("secret"))
+        assertFalse(error.message.orEmpty().contains("secret"))
     }
 
     @Test fun onlyTheSamePersonsVaultIsTaken() = runBlocking {

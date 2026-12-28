@@ -1,24 +1,24 @@
 package org.kysecurity.vault.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.kysecurity.vault.account.VaultError
@@ -27,23 +27,23 @@ import org.kysecurity.vault.app.FillForm
 import org.kysecurity.vault.app.OtherApps.Trust
 import org.kysecurity.vault.model.FillTarget
 import org.kysecurity.vault.model.ItemContent
-import org.kysecurity.vault.model.LoginURI
 import org.kysecurity.vault.model.VaultItem
 import org.kysecurity.vault.model.belongs
 import org.kysecurity.vault.model.canAutoFill
 import org.kysecurity.vault.model.valueFor
 
-/** The logins for one form. A single one that surely belongs there is used at once; for all else the person decides. */
+/**
+ * The logins for one form: only those that surely belong there, and nothing to get around that. [site] is the page a
+ * browser shows, null for an app. A single login is used at once.
+ */
 @Composable
-fun FillScreen(
-    model: AppModel, form: FillForm, target: FillTarget, asBrowser: Boolean, onClose: () -> Unit,
-    onFill: (ItemContent) -> Unit,
-) {
+fun FillScreen(model: AppModel, form: FillForm, site: FillTarget.Site?, onClose: () -> Unit, onFill: (ItemContent) -> Unit) {
     val vault = model.vault ?: return
     val apps = model.apps
+    val asBrowser = site != null
     val label = remember { apps.label(form.app) }
     var trust by remember { mutableStateOf(apps.trust(form.app, asBrowser)) }
-    val place = if (target is FillTarget.Site) target.host else label
+    val place = site?.host ?: label
     BackHandler(onBack = onClose)
 
     if (asBrowser && trust == Trust.NEW) return MarkPage("Is $label a browser you trust?", "It says that you are on $place. Only a real browser tells the truth about that. You are asked once.") {
@@ -54,28 +54,26 @@ fun FillScreen(
         TextButton(onClose) { Text("Cancel") }
     }
     if (trust == null || trust == Trust.CHANGED) return MarkPage(
-        "Not filled in", if (trust == null) "Android does not say which app this is."
-        else "$label is not signed by the same maker as the app you used before. If you trust it, forget the approved apps in the settings of Krotri Vault.",
+        "Not filled in", when {
+            trust == null -> "Android does not say which app this is."
+            asBrowser -> "$label is not signed by the same maker as the browser you know. If you trust it, forget the approved apps in the settings of Krotri Vault."
+            else -> "$label is not signed by the same maker as the app you added before. If you trust it, add it to its login again."
+        },
     ) { WideButton("Close", icon = Icons.Rounded.Close, onClick = onClose) }
 
     val usable = remember(vault) { vault.items.filter { item -> item.canAutoFill && form.fields.any { item.content?.valueFor(it.second) != null } } }
-    val matching = remember(usable) { usable.filter { it.belongs(target) } }
-    var search by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf<VaultItem?>(null) }
+    val target by produceState<FillTarget?>(site, vault) { if (site == null) value = apps.target(form.app, usable, model.links) }
+    val now = target ?: return Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+    val matching = remember(usable, now) { usable.filter { it.belongs(now) } }
     var isBusy by remember { mutableStateOf(false) }
 
-    fun use(item: VaultItem, remembers: Boolean = false) {
+    fun use(item: VaultItem) {
         val content = item.content ?: return
         if (isBusy) return
         isBusy = true
         model.scope.launch {
             try {
                 if (item.needsCheck) model.presence.check("Fill in this item")
-                if (remembers) {
-                    val more = content.copy(uris = content.uris + LoginURI(target.uri))
-                    if (!model.save(more, item, item.folderID, item.isFavorite, item.needsCheck)) return@launch
-                }
-                if (!asBrowser && (remembers || item.belongs(target))) apps.approve(form.app, asBrowser = false)
                 onFill(content)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -86,42 +84,16 @@ fun FillScreen(
         }
     }
 
-    fun choose(item: VaultItem) { if (item.belongs(target) && trust == Trust.KNOWN) use(item) else picked = item }
+    LaunchedEffect(now) { matching.singleOrNull()?.let(::use) }
 
-    LaunchedEffect(Unit) { matching.singleOrNull()?.let { if (trust == Trust.KNOWN) use(it) } }
-
-    val words = search.trim()
-    val found = if (words.isEmpty()) emptyList() else usable.filter { it !in matching && it.matches(words) }
     Page("Fill in $place", onClose) {
-        item(key = "search") { SearchField(search) { search = it } }
-        section("For $place", matching.filter { words.isEmpty() || it.matches(words) }, model, ::choose)
-        section("Other logins", found, model, ::choose)
-        if (words.isEmpty() && matching.isEmpty()) item(key = "none") {
-            Empty("No login for $place", Icons.Rounded.Key, "Search your vault to use another one.")
-        } else if (words.isNotEmpty() && found.isEmpty() && matching.none { it.matches(words) }) item(key = "nothing") {
-            Empty("Nothing found", Icons.Rounded.SearchOff, "No login here matches “$words”.")
+        section("For $place", matching, model, ::use)
+        if (matching.isEmpty()) item(key = "none") {
+            Empty(
+                "No login for $place", Icons.Rounded.Key,
+                if (site != null) "If you have one, open Krotri Vault, edit it and add ${site.uri} to its websites."
+                else "If you have one, open Krotri Vault, edit it and choose “Add app”. An app gets a login only after that, because any app can use the name of another one.",
+            )
         }
-    }
-
-    picked?.let { item ->
-        val belongs = item.belongs(target)
-        AlertDialog(
-            { picked = null }, icon = { Icon(if (belongs) Icons.Rounded.Key else Icons.Rounded.Warning, null) },
-            title = { Text(if (belongs) "Fill in “${item.name}” in $label?" else "Use “${item.name}” here?") },
-            text = {
-                Text(
-                    if (belongs) "This login is saved for the app ${form.app}. Go on only if you got it from a place you trust. You are asked once."
-                    else "It is not saved for ${if (target is FillTarget.Site) target.uri else "$label (${form.app})"}. A false site or app would get your password.",
-                )
-            },
-            confirmButton = {
-                if (belongs) TextButton({ picked = null; use(item) }) { Text("Fill in") }
-                else Column {
-                    TextButton({ picked = null; use(item) }) { Text("Use once") }
-                    if (item.canEdit) TextButton({ picked = null; use(item, remembers = true) }) { Text("Use and remember") }
-                }
-            },
-            dismissButton = { TextButton({ picked = null }) { Text("Cancel") } },
-        )
     }
 }

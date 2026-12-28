@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Until
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.regex.Pattern
 import javax.crypto.Mac
@@ -61,6 +62,9 @@ class Walkthrough {
         phone.picture("list")
     }
 
+    private fun saveInFiles() =
+        phone.find(By.pkg(FILES).text(Pattern.compile("save", Pattern.CASE_INSENSITIVE)).enabled(true)).click()
+
     @Test fun b_findAndShow() {
         unlock()
         phone.type("search", "rail")
@@ -71,6 +75,12 @@ class Walkthrough {
         assertFalse("The password is on screen", phone.sees(By.text("ticket-Lantern-7"), 1000))
         phone.tap(By.desc("Show"))
         phone.find(By.text("ticket-Lantern-7"))
+        phone.tap("Season-ticket.txt")
+        saveInFiles()
+        phone.find(By.text("File saved"))
+        phone.picture("file")
+        phone.find(By.text("Cancel")).click()
+        assertEquals("Coach 7, seat 52", phone.shell("cat /sdcard/Download/Season-ticket.txt"))
         phone.tap(By.desc("Back"))
         phone.tap(By.desc("Clear the search"))
         phone.tap("Fern Mail")
@@ -203,8 +213,8 @@ class Walkthrough {
         phone.find(By.text("Export without encryption?"))
         phone.picture("export")
         phone.find(By.text("Export anyway")).click()
-        phone.find(By.pkg(FILES).text(Pattern.compile("save", Pattern.CASE_INSENSITIVE)).enabled(true)).click()
         phone.pin()
+        saveInFiles()
         phone.find(By.text("Import and export"))
         SystemClock.sleep(2000)
         val name = phone.shell("ls /sdcard/Download").lines().single { it.startsWith("krotri-vault-") }
@@ -236,13 +246,28 @@ class Walkthrough {
         useForFilling()
         openForm("AppForm")
         fillFrom("Name")
-        // The first time in an app the person is asked whether it is the right one.
-        phone.find(By.text("For Test Form App"))
-        phone.picture("fill-app")
-        phone.find(By.text("Test Form")).click()
-        phone.find(By.textStartsWith("Fill in “Test Form” in"))
-        phone.picture("fill-app-first-time")
-        phone.find(By.text("Fill in")).click()
+        // A login names this app, but nobody has said yet that this is the real one.
+        phone.find(By.text("No login for Test Form App"))
+        assertFalse("A login is offered", phone.sees(By.text("Test Form"), 1000))
+        phone.picture("fill-app-unknown")
+        phone.find(By.desc("Back")).click()
+        phone.find(By.text("Nobody is signed in"))
+
+        phone.launch()
+        phone.pinIfAsked()
+        phone.type("search", "form-person")
+        phone.tap("Test Form")
+        phone.tap(By.res("edit"))
+        phone.tap(By.res("add-app"))
+        phone.type("search", "test form")
+        phone.find(By.text("Test Form App")).click()
+        phone.find(By.text("Is “Test Form App” the real app?"))
+        phone.picture("add-app")
+        phone.device.findObjects(By.text("Add app")).last().click()
+        phone.find(By.res("save"))
+
+        openForm("AppForm")
+        fillFrom("Name")
         signedIn("form-person")
         phone.picture("filled-app")
 
@@ -264,11 +289,9 @@ class Walkthrough {
         openForm("PageForm", "https://form.example.test.other.example/")
         fillFrom("Name")
         phone.find(By.textStartsWith("No login for form.example.test"))
-        phone.type("search", "web form")
-        phone.find(By.text("Web Form")).click()
-        phone.find(By.text("Use “Web Form” here?"))
+        assertFalse("A login is offered", phone.sees(By.text("Web Form"), 1000))
+        assertFalse("There is a way around it", phone.sees(By.res("search"), 1000))
         phone.picture("fill-other-site")
-        phone.find(By.text("Cancel")).click()
         phone.find(By.desc("Back")).click()
         phone.find(By.text("Nobody is signed in"))
     }
@@ -351,6 +374,30 @@ class Walkthrough {
         phone.find(By.textStartsWith("Could not reach the server"))
         phone.tap("OK")
         phone.find(By.text("nobody"))
+        SystemClock.sleep(1000)
+    }
+
+    /** The app was ended in the middle of the edit. */
+    @Test fun ga_draft() {
+        phone.launch()
+        phone.pin()
+        phone.find(By.text("nobody"))
+        phone.picture("draft")
+        val preferences = (phone.context.applicationContext as VaultApp).model.preferences
+        val usual = preferences.lockAfter
+        preferences.lockAfter = 0
+        try {
+            phone.device.pressHome()
+            phone.gone(By.pkg(phone.context.packageName).depth(0))
+            phone.launch()
+            phone.pin()
+            phone.find(By.text("nobody"))
+        } finally {
+            preferences.lockAfter = usual
+        }
+        phone.tap(By.res("save"))
+        phone.gone(By.res("save"))
+        phone.find(By.text("nobody"))
     }
 
     /** The server ends every sign-in, as it does when the person asks for that in the web vault. */
@@ -363,6 +410,32 @@ class Walkthrough {
         phone.pin()
         phone.find(By.res("search"))
         phone.gone(By.text("Sign in again to sync"))
+        phone.find(By.text("Fern Mail"))
+        assertTrue(File(keys, "session.sealed").delete())
+    }
+
+    private val keys get() = File(phone.context.noBackupFilesDir, "keys")
+
+    /** A phone that lost who is signed in still has the vault. */
+    @Test fun ha_withoutSession() {
+        phone.launch()
+        phone.find(By.text("Vault could not start"))
+        phone.picture("no-session")
+        phone.tap(By.res("sign-in-again"))
+        phone.tap(By.res("own-server"))
+        untilServed(phone.question) { fillIn(server, "walker@example.test", PASSWORD) }
+        phone.pin()
+        phone.find(By.text("Fern Mail"))
+        keys.listFiles()!!.single { it.name.endsWith(".key") }.writeBytes(byteArrayOf(1, 2, 3))
+    }
+
+    @Test fun hb_damagedKey() {
+        phone.launch()
+        phone.tap("OK")
+        phone.picture("damaged-key")
+        phone.tap(By.res("sign-in-again"))
+        untilServed(phone.question) { fillIn(null, null, PASSWORD) }
+        phone.pin()
         phone.find(By.text("Fern Mail"))
     }
 

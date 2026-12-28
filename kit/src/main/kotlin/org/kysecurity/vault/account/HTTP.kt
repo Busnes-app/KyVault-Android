@@ -1,6 +1,7 @@
 package org.kysecurity.vault.account
 
 import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -35,7 +36,8 @@ class HTTPRequest(
     override fun toString() = "HTTPRequest"
 }
 
-class HTTPReply(val status: Int, val body: ByteArray) {
+/** [date]: when the server says that it answered. */
+class HTTPReply(val status: Int, val body: ByteArray, val date: Instant? = null) {
     val isSuccess: Boolean get() = status in 200..299
     internal val json: JSON by lazy { runCatching { JSON.parse(body) }.getOrDefault(JSON.Null) }
 
@@ -73,7 +75,7 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
 
                 override fun onResponse(call: Call, response: Response) {
                     val reply = try {
-                        response.use { Result.success(HTTPReply(it.code, read(it))) }
+                        response.use { Result.success(HTTPReply(it.code, read(it), it.headers.getInstant("Date"))) }
                     } catch (error: VaultError) {
                         Result.failure(error)
                     } catch (_: IOException) {
@@ -90,7 +92,7 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
         val source = response.body.source()
         val buffer = Buffer()
         while (source.read(buffer, 64 * 1024) != -1L) {
-            if (buffer.size > maxBody) throw VaultError.Refused("The vault is too large for this app.")
+            if (buffer.size > maxBody) throw VaultError.Refused("This is too large for the app.")
         }
         return buffer.readByteArray()
     }

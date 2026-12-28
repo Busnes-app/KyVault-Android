@@ -20,7 +20,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.kysecurity.vault.app.OtherApps.Trust
 import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.passkeys
-import org.kysecurity.vault.tools.AppLinks
 import org.kysecurity.vault.tools.PasskeyCaller
 import org.kysecurity.vault.tools.PasskeyCreation
 import org.kysecurity.vault.tools.PasskeyRequest
@@ -37,8 +36,6 @@ class Passkeys(private val model: AppModel, private val context: Context) {
         data object Closed : Gate
     }
 
-    private val links = AppLinks(model.transport)
-
     /**
      * Whether [info] may use passkeys of [site]. An app speaks for itself, and the site has to name it. Only a trusted
      * browser is believed about where its page is from, or may keep to itself what is signed ([hash]).
@@ -47,7 +44,7 @@ class Passkeys(private val model: AppModel, private val context: Context) {
         val signing = info.signingInfo
         if (!info.isOriginPopulated()) {
             val signers = signing.apkContentsSigners?.toList().orEmpty()
-            if (!links.allows(site, info.packageName, signers.map { it.fingerprint }.toSet())) return Gate.Closed
+            if (!model.links.allows(site, info.packageName, signers.map { it.fingerprint }.toSet())) return Gate.Closed
             return Gate.Open(PasskeyCaller.app(signers.first().toByteArray()))
         }
         if (!model.apps.isBrowser(info.packageName)) return Gate.Closed

@@ -69,7 +69,7 @@ class AutoFillTests {
         assertFalse(fits("bank.test", open))
         assertTrue(fits("http://bank.test", open))
 
-        val app = FillTarget.App("test.bank.app")
+        val app = FillTarget.App("test.bank.app", isKnown = true)
         assertTrue(fits("androidapp://test.bank.app", app))
         assertFalse(fits("androidapp://test.bank.app", app, match = 5))
         assertFalse(fits("androidapp://test.bank", app))
@@ -77,7 +77,15 @@ class AutoFillTests {
         assertFalse(fits("https://app.bank.test", app))
         assertFalse(fits("test.bank.app", app))
         assertFalse(fits("androidapp://test.bank.app", FillTarget.Site("test.bank.app", isSecure = true)))
-        // What is remembered fits the next time.
         for (target in listOf(secure, open, app)) assertTrue(fits(target.uri, target))
+
+        // The name alone proves nothing. A site that vouches for the app opens only its own logins.
+        val stranger = FillTarget.App("test.bank.app", isKnown = false)
+        val vouched = FillTarget.App("test.bank.app", isKnown = false, sites = setOf("bank.test"))
+        assertFalse(fits("androidapp://test.bank.app", stranger))
+        assertFalse(fits("https://bank.test", stranger))
+        assertFalse(fits("androidapp://test.bank.app", vouched))
+        assertTrue(fits("https://bank.test", vouched))
+        assertFalse(fits("https://other.test", vouched))
     }
 }

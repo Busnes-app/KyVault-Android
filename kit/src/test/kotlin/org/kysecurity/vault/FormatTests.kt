@@ -1,6 +1,7 @@
 package org.kysecurity.vault
 
 import java.time.Instant
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -17,15 +18,20 @@ import org.kysecurity.vault.crypto.CryptoError
 import org.kysecurity.vault.crypto.EncString
 import org.kysecurity.vault.crypto.KDF
 import org.kysecurity.vault.crypto.MasterKey
+import org.kysecurity.vault.crypto.SealedContent
 import org.kysecurity.vault.crypto.SealedItem
 import org.kysecurity.vault.crypto.VaultKey
+import org.kysecurity.vault.crypto.randomBytes
+import org.kysecurity.vault.crypto.utf8
 import org.kysecurity.vault.model.CustomField
+import org.kysecurity.vault.model.Draft
 import org.kysecurity.vault.model.ItemContent
 import org.kysecurity.vault.model.ItemKind
 import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.LoginURI
 import org.kysecurity.vault.model.OldPassword
 import org.kysecurity.vault.model.Vault
+import org.kysecurity.vault.model.VaultAttachment
 import org.kysecurity.vault.model.VaultItem
 import org.kysecurity.vault.model.emptyDocument
 import org.kysecurity.vault.model.readDocument
@@ -339,5 +345,62 @@ class FormatTests {
         val body = JSON.parse(vault.saveRequest(content, item, folderID = null, favorite = false, needsCheck = false))
             .with("id", JSON.Text(item?.id ?: "new")).with("revisionDate", JSON.Text("2026-12-02T10:00:00.5Z"))
         return vault.replacing(body.data).second.content!!
+    }
+
+    /** What the server answers to a change goes into the copy on the phone, without a new sync. */
+    @Test fun aChangeGoesIntoASync() {
+        val vectors = Vectors.load("v1")
+        val key = Vectors.userKey(vectors)
+        val sync = Vectors.sync(vectors)
+        val vault = Vault.open(sync.data, key)
+        val item = vault.items.first { it.content != null }
+        val raw = sync["ciphers"]!!.array!!.single { it["id"]?.string == item.id }
+        val changed = Vault.open(Vault.putting(raw.with("favorite", JSON.Bool(!item.isFavorite)).data, sync.data), key)
+        assertEquals(vault.items.map { it.id }.toSet(), changed.items.map { it.id }.toSet())
+        assertEquals(!item.isFavorite, changed.items.single { it.id == item.id }.isFavorite)
+        val added = Vault.open(Vault.putting(raw.with("id", JSON.Text("new")).data, sync.data), key)
+        assertEquals(vault.items.size + 1, added.items.size)
+        val removed = Vault.open(Vault.removing(item.id, sync.data), key)
+        assertEquals(vault.items.size - 1, removed.items.size)
+
+        // A draft belongs to the version it was begun on, so it never overwrites a newer one.
+        val draft = Draft(item, item.content!!.with("username", "new"), item.folderID, item.isFavorite, item.needsCheck)
+        val later = Vault.open(Vault.putting(raw.with("revisionDate", JSON.Text("2026-12-02T10:00:00Z")).data, sync.data), key)
+        val base = later.base(draft)!!
+        fun Vault.request() = saveRequest(draft.content, base, draft.folderID, draft.favorite, draft.needsCheck)
+        assertEquals(VaultError.ChangedElsewhere, assertThrows(VaultError::class.java) { later.request() })
+        assertEquals(raw["revisionDate"], JSON.parse(vault.request())["lastKnownRevisionDate"])
+        assertNull(removed.base(draft))
+    }
+
+    @Test fun files() {
+        val vectors = Vectors.load("v1")
+        val key = Vectors.userKey(vectors)
+        val sync = Vectors.sync(vectors)
+        val item = Vault.open(sync.data, key).items.first { it.content != null }
+        val raw = sync["ciphers"]!!.array!!.single { it["id"]?.string == item.id }
+        val itemKey = raw["key"]?.string?.takeIf(String::isNotEmpty)?.let { VaultKey.decode(EncString.decrypt(it, key)) } ?: key
+        val fileKey = randomBytes(64)
+        fun entry(id: String) = JSON.of(
+            "id" to JSON.Text(id), "fileName" to JSON.Text(EncString.encrypt("Pass.pdf".utf8, SealedContent.TEXT, itemKey)),
+            "size" to JSON.Text("1057"), "key" to JSON.Text(EncString.encrypt(fileKey, SealedContent.BYTES, itemKey)),
+        )
+        val list = JSON.Arr(listOf(entry("a"), entry("b").with("key", JSON.Null)))
+        val vault = Vault.open(Vault.putting(raw.with("attachments", list).data, sync.data), key)
+        val now = vault.items.single { it.id == item.id }
+        assertEquals(listOf(VaultAttachment("a", "Pass.pdf", 1057), VaultAttachment("b", null, 1057)), now.files)
+        for (size in listOf(0, 1, 16, 5000)) {
+            val content = randomBytes(size)
+            val sealed = sealFile(content, VaultKey.decode(fileKey) as VaultKey.AesHmac)
+            assertArrayEquals(content, vault.open(now.files[0], now, sealed))
+            refuses(CryptoError.unsupported()) { vault.open(now.files[1], now, sealed) }
+            for (place in listOf(1, 20, sealed.size - 1)) {
+                val bad = sealed.copyOf().also { it[place] = (it[place] + 1).toByte() }
+                refuses(CryptoError.wrongKey()) { vault.open(now.files[0], now, bad) }
+            }
+            refuses(CryptoError.unsupported()) { vault.open(now.files[0], now, byteArrayOf(9) + sealed) }
+            refuses(CryptoError.malformed()) { vault.open(now.files[0], now, sealed.copyOf(40)) }
+        }
+        refuses(CryptoError.malformed()) { vault.open(now.files[0], now, ByteArray(0)) }
     }
 }

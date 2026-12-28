@@ -6,7 +6,7 @@ import org.kysecurity.vault.tools.SiteMatch
 
 /** Where a login would go: a page a browser shows, or an app's own form. */
 sealed class FillTarget {
-    /** What is added to a login that the person wants to use here again. */
+    /** How a login names it. */
     abstract val uri: String
 
     internal abstract fun matches(entry: LoginURI): Boolean
@@ -20,14 +20,24 @@ sealed class FillTarget {
             (isSecure || entry.uri.trim().startsWith("http://", ignoreCase = true)) && SiteMatch.matches(entry, uri)
     }
 
-    /** Android's name of an app. Whether it is the right one is up to its certificate, which the app checks. */
-    data class App(val name: String) : FillTarget() {
-        override val uri: String get() = "androidapp://$name"
-        override fun matches(entry: LoginURI) = entry.match != NEVER && entry.uri.trim().removeSuffix("/") == uri
+    /**
+     * Android's name of an app, which alone proves nothing. [isKnown]: it is signed as when the person linked it with a
+     * login. [sites]: those that say themselves that this very app is theirs.
+     */
+    data class App(val name: String, val isKnown: Boolean, val sites: Set<String> = emptySet()) : FillTarget() {
+        override val uri: String get() = appURI(name)
+        override fun matches(entry: LoginURI) = isKnown && entry.match != NEVER && entry.appName == name ||
+            sites.any { Site(it, isSecure = true).matches(entry) }
     }
 
-    private companion object { const val NEVER = 5 }
+    companion object {
+        private const val NEVER = 5
+        fun appURI(name: String) = "androidapp://$name"
+    }
 }
+
+/** The app this address stands for; null when it is a website's. */
+val LoginURI.appName: String? get() = uri.trim().takeIf { it.startsWith("androidapp://") }?.removePrefix("androidapp://")?.removeSuffix("/")
 
 val VaultItem.canAutoFill: Boolean
     get() = kind == ItemKind.LOGIN && content != null && !isDeleted && !isArchived && canSeeSecrets

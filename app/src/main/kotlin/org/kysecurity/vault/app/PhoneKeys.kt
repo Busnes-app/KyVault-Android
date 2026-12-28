@@ -113,14 +113,18 @@ class PhoneKeys(private val context: Context) : PhoneSecrets {
     }
 
     /** The user key's name when there is no offline copy that says it. */
-    fun userKeyID(): UUID? = folder.list().orEmpty().filter { it.endsWith(USER_KEY) }
-        .firstNotNullOfOrNull { name -> runCatching { UUID.fromString(name.removeSuffix(USER_KEY)) }.getOrNull() }
+    fun userKeyID(): UUID? = userKeyIDs().firstOrNull()
+
+    private fun userKeyIDs(): List<UUID> = folder.list().orEmpty().filter { it.endsWith(USER_KEY) }
+        .mapNotNull { name -> runCatching { UUID.fromString(name.removeSuffix(USER_KEY)) }.getOrNull() }
 
     override fun removeUserKey(id: UUID) {
         prepared.remove(id)
         file(id).delete()
         runCatching { store().deleteEntry(alias(id)) }
     }
+
+    override fun removeOtherUserKeys(id: UUID) = userKeyIDs().filter { it != id }.forEach(::removeUserKey)
 
     override fun erase() {
         prepared.clear()

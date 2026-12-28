@@ -27,14 +27,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.kysecurity.vault.app.AppModel
 import org.kysecurity.vault.model.CustomField
+import org.kysecurity.vault.model.Draft
+import org.kysecurity.vault.model.FillTarget
 import org.kysecurity.vault.model.ItemContent
 import org.kysecurity.vault.model.ItemField
 import org.kysecurity.vault.model.ItemKind
 import org.kysecurity.vault.model.LoginURI
-
-private data class Draft(val content: ItemContent, val folderID: String?, val favorite: Boolean, val needsCheck: Boolean) {
-    override fun toString() = "Draft"
-}
+import org.kysecurity.vault.model.appName
 
 private val ItemField.Style.input: Input get() = when (this) {
     ItemField.Style.TEXT -> Input.WORDS
@@ -52,32 +51,44 @@ fun EditScreen(model: AppModel, navigator: Navigator, page: Route.Edit) {
     val base = page.base
     val original = remember {
         Draft(
+            base,
             base?.content ?: ItemContent(page.kind, uris = if (page.kind == ItemKind.LOGIN) listOf(LoginURI()) else emptyList()),
             page.folderID, base?.isFavorite ?: false, base?.needsCheck ?: false,
         )
     }
-    var draft by remember { mutableStateOf(original) }
+    var draft by remember { mutableStateOf(page.draft ?: original) }
     var isSaving by remember { mutableStateOf(false) }
     var asksToDiscard by remember { mutableStateOf(false) }
+    var isTaken by remember { mutableStateOf(false) }
     var generates by remember { mutableStateOf(false) }
+    var choosesApp by remember { mutableStateOf(false) }
     val generator = remember { GeneratorState(model.preferences) }
     val name = remember { FocusRequester() }
     val content = draft.content
     val isChanged = draft != original
 
-    fun edit(change: ItemContent.() -> ItemContent) { draft = draft.copy(content = draft.content.change()) }
+    fun set(new: Draft) {
+        // What is on its way to the server is what stays.
+        if (isSaving) return
+        draft = new
+        model.keep(new.takeIf { it != original })
+    }
+    fun edit(change: ItemContent.() -> ItemContent) = set(draft.copy(content = draft.content.change()))
     fun leave() { if (isSaving) return; if (isChanged) asksToDiscard = true else navigator.close(page) }
-    fun save() {
+    fun save(asNew: Boolean = base == null) {
+        if (isSaving) return
         isSaving = true
         model.scope.launch {
-            val saved = draft.content.copy(uris = draft.content.uris.filter { it.uri.isNotBlank() })
-            if (model.save(saved, base, draft.folderID, draft.favorite, draft.needsCheck)) {
+            val new = draft.copy(content = draft.content.copy(uris = draft.content.uris.filter { it.uri.isNotBlank() }))
+            if (model.save(new, base.takeIf { !asNew }) { isTaken = true }) {
                 navigator.close(page)
-                model.show(if (base == null) "Saved" else "Changes saved")
+                if (model.problem == null) model.show(if (asNew) "Saved" else "Changes saved")
             }
             isSaving = false
         }
     }
+
+    LaunchedEffect(Unit) { if (page.draft != null) model.show("Your unsaved changes are back") }
 
     if (generates) {
         BackHandler { generates = false }
@@ -86,12 +97,20 @@ fun EditScreen(model: AppModel, navigator: Navigator, page: Route.Edit) {
             generates = false
         }
     }
+    if (choosesApp) {
+        BackHandler { choosesApp = false }
+        return AppChoice(model, { choosesApp = false }) { app ->
+            if (content.uris.any { it.appName == app }) model.show("${model.apps.label(app)} was added")
+            else edit { copy(uris = uris.filter { it.uri.isNotBlank() } + LoginURI(FillTarget.appURI(app))) }
+            choosesApp = false
+        }
+    }
     BackHandler { leave() }
     LaunchedEffect(Unit) { if (base == null && content.name.isEmpty()) name.requestFocus() }
 
     Page(if (base == null) "New ${page.kind.title.replaceFirstChar { if (page.kind == ItemKind.SSH_KEY) it else it.lowercaseChar() }}" else "Edit", ::leave, actions = {
         if (isSaving) CircularProgressIndicator(Modifier.padding(horizontal = 20.dp).size(22.dp), strokeWidth = 2.dp)
-        else TextButton(::save, Modifier.tagged("save"), isChanged && content.name.isNotBlank()) { Text("Save") }
+        else TextButton({ save() }, Modifier.tagged("save"), isChanged && content.name.isNotBlank()) { Text("Save") }
     }) {
         item {
             Group {
@@ -111,15 +130,20 @@ fun EditScreen(model: AppModel, navigator: Navigator, page: Route.Edit) {
             }
         }
         if (page.kind == ItemKind.LOGIN) item {
-            Group("Websites") {
+            Group("Websites and apps") {
                 content.uris.forEachIndexed { index, uri ->
-                    InputLine(
+                    val app = uri.appName
+                    if (app != null) Line {
+                        AppName(model, app, Modifier.weight(1f))
+                        RemoveButton("Remove app") { edit { copy(uris = uris.without(index)) } }
+                    } else InputLine(
                         "Website", uri.uri, { new -> edit { copy(uris = uris.changed(index) { it.copy(uri = new) }) } },
                         Modifier.tagged("website"), Input.ADDRESS, "example.com",
                         trailing = { RemoveButton("Remove website") { edit { copy(uris = uris.without(index)) } } },
                     )
                 }
                 ActionLine("Add website", Icons.Rounded.Add) { edit { copy(uris = uris + LoginURI()) } }
+                ActionLine("Add app", Icons.Rounded.Add, modifier = Modifier.tagged("add-app")) { choosesApp = true }
             }
         }
         if (content.passkeys.isNotEmpty()) item {
@@ -154,13 +178,20 @@ fun EditScreen(model: AppModel, navigator: Navigator, page: Route.Edit) {
             Group {
                 ChoiceLine(
                     "Folder", draft.folderID, listOf(null to "No folder") + model.vault?.folders.orEmpty().map { it.id to it.name },
-                ) { draft = draft.copy(folderID = it) }
-                SwitchLine("Favourite", draft.favorite) { draft = draft.copy(favorite = it) }
-                SwitchLine("Ask for your screen lock again", draft.needsCheck) { draft = draft.copy(needsCheck = it) }
+                ) { set(draft.copy(folderID = it)) }
+                SwitchLine("Favourite", draft.favorite) { set(draft.copy(favorite = it)) }
+                SwitchLine("Ask for your screen lock again", draft.needsCheck) { set(draft.copy(needsCheck = it)) }
             }
         }
     }
-    if (asksToDiscard) Question("Discard your changes?", null, "Discard changes", { asksToDiscard = false }) { navigator.close(page) }
+    if (asksToDiscard) Question("Discard your changes?", null, "Discard changes", { asksToDiscard = false }) {
+        model.keep(null)
+        navigator.close(page)
+    }
+    if (isTaken) Question(
+        "Changed somewhere else", "This item was changed in the meantime. You can save yours as a new item, so that both are kept.",
+        "Save as new item", { isTaken = false },
+    ) { save(asNew = true) }
 }
 
 private fun <T> List<T>.changed(index: Int, change: (T) -> T): List<T> = mapIndexed { at, one -> if (at == index) change(one) else one }

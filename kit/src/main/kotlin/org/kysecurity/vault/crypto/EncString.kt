@@ -67,6 +67,21 @@ internal object EncString {
     }
 }
 
+/** An attached file as the server keeps it: a byte for the kind (2), the IV, the HMAC-SHA256 over IV and data, the data (AES-256-CBC). */
+internal object SealedFile {
+    private const val HEAD = 1 + 16 + 32
+
+    fun open(data: ByteArray, key: VaultKey): ByteArray {
+        if (data.isEmpty()) throw CryptoError.malformed()
+        if (data[0] != 2.toByte() || key !is VaultKey.AesHmac) throw CryptoError.unsupported()
+        if (data.size < HEAD) throw CryptoError.malformed()
+        val iv = data.copyOfRange(1, 17)
+        val body = data.from(HEAD)
+        if (!MessageDigest.isEqual(hmacSHA256(key.mac, iv + body), data.copyOfRange(17, HEAD))) throw CryptoError.wrongKey()
+        return AES.openCBC(body, key.encryption, iv)
+    }
+}
+
 /** A COSE_Encrypt0 message (RFC 9052). */
 internal class CoseMessage(data: ByteArray) {
     val headerBytes: ByteArray

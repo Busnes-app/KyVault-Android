@@ -22,13 +22,12 @@ class FillActivity : VaultActivity() {
         val form = intent.form() ?: return finish()
         val apps = model.apps
         // What another app says about a web page counts only if that app is a browser.
-        val asBrowser = form.host != null && apps.isBrowser(form.app)
-        val target = if (asBrowser) FillTarget.Site(form.host, form.scheme == "https") else FillTarget.App(form.app)
+        val site = if (form.host != null && apps.isBrowser(form.app)) FillTarget.Site(form.host, form.scheme == "https") else null
         setContent {
             // The question came from a phone with a sign-in; without one there is nothing to fill in.
             LaunchedEffect(model.phase) { if (model.phase == AppModel.Phase.SIGNED_OUT) finish() }
             RootScreen(model) {
-                FillScreen(model, form, target, asBrowser, onClose = ::finish) { fill(form, it) }
+                FillScreen(model, form, site, onClose = ::finish) { fill(form, it) }
             }
         }
     }

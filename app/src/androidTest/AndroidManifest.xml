@@ -4,7 +4,8 @@
     <!-- Browsers say with it where their page is from. -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
 
-    <application android:label="Test Form App">
+    <!-- testOnly: walkthrough.sh may then switch off the browser part, as an app is either a browser or not. -->
+    <application android:label="Test Form App" android:testOnly="true">
         <activity
             android:name="org.kysecurity.vault.forms.AppForm"
             android:exported="true"

@@ -1,12 +1,15 @@
 package org.kysecurity.vault.account
 
 import java.util.UUID
+import org.kysecurity.vault.model.Draft
 
 /** Where the tokens and the user key lie. Tests put their own here. */
 interface PhoneSecrets {
     fun saveSession(session: Session)
     fun addUserKey(key: StoredKey)
     fun removeUserKey(id: UUID)
+    /** Every user key but this one. */
+    fun removeOtherUserKeys(id: UUID)
     fun erase()
 }
 
@@ -32,40 +35,80 @@ class SignInStore(private val secrets: PhoneSecrets, private val cache: VaultCac
         cache.save(content, key)
     }
 
-    /** From here on this is the phone's sign-in. When it can't be saved, the one before ([old]) stays as it was. */
+    /**
+     * Puts one changed item into the copy. The copy keeps its old revision, so the next sync still fetches everything.
+     * Null when there is no copy to put it into.
+     */
+    @Synchronized
+    fun change(key: StoredKey, edit: (ByteArray) -> ByteArray): VaultCache.Content? {
+        if (state != State.ACTIVE) throw VaultError.Cancelled
+        val old = cache.load(key) ?: return null
+        return VaultCache.Content(edit(old.sync), old.revision, old.date).also { cache.save(it, key) }
+    }
+
+    /** What the person is writing. Null when it is saved or given up. */
+    @Synchronized
+    fun save(draft: Draft?, key: StoredKey) {
+        if (state != State.ACTIVE) throw VaultError.Cancelled
+        cache.saveDraft(draft, key)
+    }
+
+    /**
+     * From here on this is the phone's sign-in. When it can't be saved, the one before ([old]) stays as it was. What
+     * becomes of [key] is decided here alone: a caller that removed it after a failure could take the only one.
+     */
     fun activate(session: Session, key: StoredKey, content: VaultCache.Content, old: SignInStore?) {
         if (old == null) {
-            try { take(session, key, content, isFirst = true) } catch (error: Exception) { erase(); throw error }
+            try { takeFirst(session, key, content) } catch (error: Exception) { erase(); throw error }
             return
         }
         synchronized(old) {
-            if (old.state != State.ACTIVE) throw VaultError.Cancelled
-            take(session, key, content, isFirst = false)
+            try {
+                if (old.state != State.ACTIVE) throw VaultError.Cancelled
+                takeOver(session, key, content)
+            } catch (error: Exception) {
+                // Only while the copy surely names another key is this one of no use.
+                val named = runCatching { cache.keyID() }
+                if (named.isSuccess && named.getOrNull() != key.id) runCatching { secrets.removeUserKey(key.id) }
+                throw error
+            }
             old.state = State.CLOSED
         }
     }
 
     /**
-     * The offline copy names the key that opens it. Replacing that one file therefore moves this phone from the old
-     * key and copy to the new ones in a single step, and both keys exist until everything is saved.
-     * A first sign-in begins with the session: should the app end here, no copy lies on the phone without an account,
-     * and an account without a copy asks for a new sign-in.
+     * It begins with the session: should the app end here, no copy lies on the phone without an account, and an account
+     * without a copy asks for a new sign-in.
      */
     @Synchronized
-    private fun take(session: Session, key: StoredKey, content: VaultCache.Content, isFirst: Boolean) {
+    private fun takeFirst(session: Session, key: StoredKey, content: VaultCache.Content) {
         if (state != State.PENDING) throw VaultError.Cancelled
-        val previous = cache.keyID()
-        if (isFirst) secrets.saveSession(session)
+        secrets.saveSession(session)
         secrets.addUserKey(key)
-        try { cache.save(content, key) } catch (error: Exception) { secrets.removeUserKey(key.id); throw error }
-        if (!isFirst) secrets.saveSession(session)
-        previous?.let(secrets::removeUserKey)
+        cache.save(content, key)
         state = State.ACTIVE
+    }
+
+    /**
+     * The offline copy names the key that opens it. Replacing that one file therefore moves this phone from the old
+     * key and copy to the new ones in a single step. It is the last one that can fail, and both keys exist until then.
+     * The new session goes first: it belongs to the same person and serves the old copy as well.
+     */
+    @Synchronized
+    private fun takeOver(session: Session, key: StoredKey, content: VaultCache.Content) {
+        if (state != State.PENDING) throw VaultError.Cancelled
+        secrets.addUserKey(key)
+        secrets.saveSession(session)
+        cache.save(content, key)
+        state = State.ACTIVE
+        // An old key left behind opens nothing any more.
+        runCatching { secrets.removeOtherUserKeys(key.id) }
     }
 
     @Synchronized
     fun erase() {
         state = State.CLOSED
+        cache.beginErasing()
         secrets.erase()
         cache.erase()
     }

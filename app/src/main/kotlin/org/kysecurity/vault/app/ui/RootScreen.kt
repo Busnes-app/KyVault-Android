@@ -71,6 +71,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withResumed
 import kotlinx.coroutines.launch
 import org.kysecurity.vault.app.AppModel
+import org.kysecurity.vault.model.Draft
 import org.kysecurity.vault.model.ItemKind
 import org.kysecurity.vault.model.VaultItem
 
@@ -79,8 +80,8 @@ sealed interface Route {
     /** [isChecked] goes with the page: opening the item again asks again. */
     class Item(val id: String) : Route { var isChecked by mutableStateOf(false) }
 
-    /** [base] null is a new item. */
-    class Edit(val kind: ItemKind, val base: VaultItem?, val folderID: String?) : Route
+    /** [base] null is a new item. [draft]: what was begun before the vault was locked. */
+    class Edit(val kind: ItemKind, val base: VaultItem?, val folderID: String?, val draft: Draft? = null) : Route
     class Text(val title: String, val resource: Int) : Route
     data object SignInAgain : Route
     data object Appearance : Route
@@ -117,7 +118,8 @@ fun RootScreen(model: AppModel, opened: @Composable () -> Unit = { Opened(model)
                 AppModel.Phase.STARTING -> Starting(model)
                 AppModel.Phase.SIGNED_OUT -> SignedOut(model)
                 AppModel.Phase.LOCKED -> Locked(model)
-                AppModel.Phase.OPEN -> opened()
+                // Nothing of what was open before a lock is shown after it.
+                AppModel.Phase.OPEN -> key(model.openings) { opened() }
             }
             Toast(model.toast)
         }
@@ -172,8 +174,14 @@ fun MarkPage(title: String?, text: String?, buttons: @Composable ColumnScope.() 
 @Composable
 private fun Starting(model: AppModel) {
     if (!model.cannotStart) return Box(Modifier.fillMaxSize(), Alignment.Center) { BrandMark(96.dp) }
-    MarkPage("Vault could not start", "Your vault is still on this phone.") {
+    var signsIn by remember { mutableStateOf(false) }
+    if (signsIn) {
+        BackHandler { signsIn = false }
+        return SignInAgain(model) { signsIn = false }
+    }
+    MarkPage("Vault could not start", "Your vault is still on this phone. If trying again does not help, sign in again with the same account.") {
         WideButton("Try again", icon = Icons.Rounded.Refresh) { model.start() }
+        WideButton("Sign in again", icon = Icons.Rounded.Key, isPlain = true, modifier = Modifier.tagged("sign-in-again")) { signsIn = true }
         SignOutButton(model)
     }
 }
@@ -196,22 +204,24 @@ private fun SignedOut(model: AppModel) {
 @Composable
 private fun Locked(model: AppModel) {
     var signsIn by remember { mutableStateOf(false) }
-    if (signsIn && model.needsSignIn) {
+    if (signsIn && model.mayNeedSignIn) {
         BackHandler { signsIn = false }
         return SignInAgain(model) { signsIn = false }
     }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner) {
-        if (model.lockedByHand || model.needsSignIn) return@LaunchedEffect
+        if (model.lockedByHand || model.hasNoKey || model.cannotOpen) return@LaunchedEffect
         owner.lifecycle.withResumed {}
         model.scope.launch { model.unlock() }
     }
     MarkPage("Vault is locked", model.account?.email) {
-        if (model.needsSignIn) WideButton("Sign in again", icon = Icons.Rounded.Key) { signsIn = true }
-        else WideButton("Unlock", icon = Icons.Rounded.Fingerprint, isBusy = model.isUnlocking, modifier = Modifier.tagged("unlock")) {
+        if (!model.hasNoKey) WideButton("Unlock", icon = Icons.Rounded.Fingerprint, isBusy = model.isUnlocking, modifier = Modifier.tagged("unlock")) {
             // Goes on when this screen gives way to the vault.
             model.scope.launch { model.unlock() }
         }
+        if (model.mayNeedSignIn) WideButton(
+            "Sign in again", icon = Icons.Rounded.Key, isPlain = !model.hasNoKey, modifier = Modifier.tagged("sign-in-again"),
+        ) { signsIn = true }
         SignOutButton(model)
     }
 }
@@ -232,7 +242,11 @@ private enum class Tab(val title: String) { VAULT("Vault"), GENERATOR("Generator
 
 @Composable
 private fun Opened(model: AppModel) {
-    val navigator = remember { Navigator() }
+    val navigator = remember {
+        Navigator().apply {
+            model.draft?.let { open(Route.Edit(it.content.kind, model.vault?.base(it), it.folderID, it)) }
+        }
+    }
     val list = remember { ListState() }
     val generator = remember { GeneratorState(model.preferences) }
     var tab by remember { mutableStateOf(Tab.VAULT) }

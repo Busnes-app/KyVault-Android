@@ -1,5 +1,6 @@
 package org.kysecurity.vault.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
@@ -42,14 +43,23 @@ fun KrotriButton(model: AppModel) {
     if (model.isSigningIn) TextButton(model::cancelSignIn) { Text("Cancel") }
 }
 
-/** For a sign-in the server ended. The vault on this phone stays until the same person has signed in again. */
+/** For a sign-in that the server ended or this phone lost. The vault on this phone stays until the same person has signed in again. */
 @Composable
 fun SignInAgain(model: AppModel, onClose: () -> Unit) {
     val account = model.account
-    LaunchedEffect(model.needsSignIn) { if (!model.needsSignIn) onClose() }
+    var usesOwnServer by remember { mutableStateOf(false) }
+    LaunchedEffect(model.mayNeedSignIn) { if (!model.mayNeedSignIn) onClose() }
     if (account != null && !account.isKrotri) return ServerSignIn(model, account.server.name, account.email, onClose)
-    MarkPage(null, "Sign in again to sync your vault.") {
+    if (usesOwnServer) {
+        BackHandler { usesOwnServer = false }
+        return ServerSignIn(model) { usesOwnServer = false }
+    }
+    MarkPage(null, if (model.needsSignIn) "Sign in again to sync your vault." else "Sign in again to open your vault.") {
         KrotriButton(model)
+        // Which one it was got lost.
+        if (account == null && !model.isSigningIn) WideButton(
+            "Use your own server", isPlain = true, modifier = Modifier.tagged("own-server"),
+        ) { usesOwnServer = true }
         if (!model.isSigningIn) TextButton(onClose) { Text("Cancel") }
     }
 }

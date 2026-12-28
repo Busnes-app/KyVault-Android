@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -22,6 +23,13 @@ import org.kysecurity.vault.account.VaultCache
 import org.kysecurity.vault.account.VaultError
 import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.crypto.utf8
+import org.kysecurity.vault.model.CustomField
+import org.kysecurity.vault.model.Draft
+import org.kysecurity.vault.model.ItemContent
+import org.kysecurity.vault.model.ItemKind
+import org.kysecurity.vault.model.LoginURI
+import org.kysecurity.vault.model.OldPassword
+import org.kysecurity.vault.model.Passkey
 
 /** Phone storage made of a map, which can refuse. */
 private class FakeSecrets : PhoneSecrets {
@@ -39,6 +47,7 @@ private class FakeSecrets : PhoneSecrets {
         if (refusesKey) throw VaultError.NoScreenLock else keys[key.id] = key.key
     }
     override fun removeUserKey(id: UUID) { keys.remove(id) }
+    override fun removeOtherUserKeys(id: UUID) { keys.keys.retainAll(setOf(id)) }
     override fun erase() { session = null; keys.clear() }
 }
 
@@ -84,9 +93,9 @@ class StoreTests {
             else -> secrets.refusesSession = true
         }
         assertThrows(VaultError::class.java) { store().activate(session(token = "two"), key(), content("two"), old) }
-        // The newer copy is fine too once it was written: it belongs to the same person.
-        assertEquals((if (failing == "session") "two" else "one") to "one", opened to secrets.token)
-        assertTrue(secrets.keys.containsKey(first.id))
+        // The newer session is fine too once it was written: it belongs to the same person.
+        assertEquals("one" to (if (failing == "copy") "two" else "one"), opened to secrets.token)
+        assertEquals(setOf(first.id), secrets.keys.keys.toSet())
         // The earlier sign-in goes on, with its own key.
         secrets.refusesKey = false
         secrets.refusesSession = false
@@ -120,6 +129,63 @@ class StoreTests {
             }
             launch { store.erase() }
         }
+        nothingIsLeft()
+    }
+
+    /** The app may end at any step. What lies on the phone then has to open with what else lies there. */
+    @Test fun theKeyIsThereBeforeTheCopy() {
+        val old = signedIn(key())
+        secrets.beforeKey = { assertEquals("one", opened) }
+        store().activate(session(token = "two"), key(), content("two"), old)
+        assertEquals("two", opened)
+    }
+
+    private val written = ItemContent(
+        ItemKind.LOGIN, "Bank", "Line one\nand two \ud800", values = mapOf("username" to "ada", "password" to "new-made", "totp" to ""),
+        uris = listOf(LoginURI("https://bank.test", 3, 2), LoginURI("androidapp://test.bank")),
+        fields = listOf(CustomField("PIN", "1", CustomField.Kind.HIDDEN, null, 4), CustomField("User", "", CustomField.Kind.LINKED, 100, 0)),
+        history = listOf(OldPassword("older", "2026-01-01T00:00:00Z", 1)), hasPasskey = true,
+        passkeys = listOf(Passkey("id", "key", "bank.test", "Bank", "handle", "ada", "Ada", created = "2026-12-28T10:00:00.000Z").copy(source = 3)),
+    )
+
+    @Test fun aDraftOutlivesTheAppAndANewSignIn() {
+        val first = key()
+        val old = signedIn(first)
+        val draft = Draft("one", "2026-12-28T10:00:00Z", written, "folder", favorite = true, needsCheck = true)
+        old.save(draft, first)
+        assertEquals(draft, VaultCache(directory).loadDraft(first))
+        assertFalse(draft.toString().contains("new-made"))
+        assertNull(cache.loadDraft(key()))
+        // Signing in again finds the same user key under a new number.
+        val again = StoredKey(first.key)
+        val new = store().also { it.activate(session(token = "two"), again, content("two"), old) }
+        assertEquals(draft, cache.loadDraft(again))
+        new.save(null as Draft?, again)
+        assertNull(cache.loadDraft(again))
+        new.save(draft, again)
+        new.erase()
+        nothingIsLeft()
+    }
+
+    @Test fun aChangeGoesIntoTheCopy() {
+        val key = key()
+        val store = signedIn(key)
+        val before = cache.load(key)!!
+        store.change(key) { it + "+".utf8 }
+        val now = cache.load(key)!!
+        assertEquals("one+", now.sync.decodeToString())
+        // The next look at the server still fetches everything.
+        assertEquals(before.revision to before.date, now.revision to now.date)
+    }
+
+    /** An app that ends while it signs out goes on with that, and with nothing else. */
+    @Test fun aSignOutIsFinishedLater() {
+        val store = signedIn(key())
+        assertFalse(cache.isErasing)
+        cache.beginErasing()
+        assertTrue(VaultCache(directory).isErasing)
+        store.erase()
+        assertFalse(cache.isErasing)
         nothingIsLeft()
     }
 

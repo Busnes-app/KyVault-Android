@@ -140,7 +140,7 @@ private fun AutoFill(model: AppModel) {
     Group(
         "Fill in passwords",
         if (isOn && hasChrome) "Chrome has a switch of its own: choose “Autofill using another service” there."
-        else "Tap “Krotri Vault” at a sign-in form, and the right login is filled in.",
+        else "Tap “Krotri Vault” at a sign-in form, and the right login is filled in. For an app, first edit its login and choose “Add app”.",
     ) {
         if (isOn) FactLine("In apps and browsers", "On")
         else ActionLine("Turn on", Icons.Rounded.Password) {
@@ -155,7 +155,7 @@ private fun AutoFill(model: AppModel) {
         if (hasApproved) ActionLine("Forget approved apps", Icons.Rounded.Delete) {
             model.apps.forgetApproved()
             hasApproved = false
-            model.show("You will be asked again")
+            model.show("Approved apps forgotten")
         }
     }
 }

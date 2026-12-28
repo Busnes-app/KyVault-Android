@@ -1,6 +1,5 @@
 package org.kysecurity.vault.app.ui
 
-import android.content.ActivityNotFoundException
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
@@ -15,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -36,15 +36,8 @@ fun FilesScreen(model: AppModel, onBack: () -> Unit) {
     val create = rememberLauncherForActivityResult(CreateDocument("application/json")) { file ->
         if (file != null) model.scope.launch { model.export(file) }
     }
-    fun <T> choose(launcher: ManagedActivityResultLauncher<T, *>, what: T) {
-        model.isChoosingFile = true
-        try {
-            launcher.launch(what)
-        } catch (_: ActivityNotFoundException) {
-            model.isChoosingFile = false
-            model.problem = "This phone has no app for choosing files."
-        }
-    }
+    val scope = rememberCoroutineScope()
+    fun <T> choose(launcher: ManagedActivityResultLauncher<T, *>, what: T) = model.chooseFile { launcher.launch(what) }
     val progress = model.importing
     Page("Import and export", onBack) {
         item {
@@ -73,5 +66,5 @@ fun FilesScreen(model: AppModel, onBack: () -> Unit) {
         "Export without encryption?",
         "Anybody who gets the file can read all your passwords. Keep it only as long as you need it, and not in a place that others or a cloud can see.",
         "Export anyway", { warns = false },
-    ) { choose(create, "krotri-vault-${LocalDate.now()}.json") }
+    ) { scope.launch { if (model.mayExport()) choose(create, "krotri-vault-${LocalDate.now()}.json") } }
 }

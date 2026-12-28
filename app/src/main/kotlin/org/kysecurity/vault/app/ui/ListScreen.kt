@@ -187,9 +187,9 @@ fun LazyListScope.section(title: String, items: List<VaultItem>, model: AppModel
 }
 
 @Composable
-fun SearchField(search: String, onChange: (String) -> Unit) = TextField(
+fun SearchField(search: String, hint: String = "Search your vault", onChange: (String) -> Unit) = TextField(
     search, onChange, Modifier.fillMaxWidth().tagged("search"), singleLine = true, shape = CircleShape,
-    placeholder = { Text("Search your vault") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
+    placeholder = { Text(hint) }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
     trailingIcon = if (search.isEmpty()) null else ({
         IconButton({ onChange("") }) { Icon(Icons.Rounded.Close, "Clear the search") }
     }),
