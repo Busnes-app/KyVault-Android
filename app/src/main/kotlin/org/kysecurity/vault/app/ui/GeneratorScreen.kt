@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -27,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,12 +74,15 @@ fun GeneratorScreen(model: AppModel, state: GeneratorState, onClose: (() -> Unit
                     )
                 }
                 Strength(recipe.strength)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    WideButton("New", icon = Icons.Rounded.Refresh, isPlain = true, modifier = Modifier.weight(1f), onClick = state::renew)
-                    if (onUse == null) WideButton("Copy", icon = Icons.Rounded.ContentCopy, modifier = Modifier.weight(1f)) {
+                @Composable
+                fun buttons(modifier: Modifier) {
+                    WideButton("New", icon = Icons.Rounded.Refresh, isPlain = true, modifier = modifier, onClick = state::renew)
+                    if (onUse == null) WideButton("Copy", icon = Icons.Rounded.ContentCopy, modifier = modifier) {
                         model.copy(state.password, "Password")
                     }
                 }
+                if (hasLargeText()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { buttons(Modifier) }
+                else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { buttons(Modifier.weight(1f)) }
             }
         }
         item {
@@ -111,7 +117,15 @@ fun GeneratorScreen(model: AppModel, state: GeneratorState, onClose: (() -> Unit
 
 @Composable
 fun <T> Segments(choices: List<Pair<T, String>>, value: T, onChange: (T) -> Unit) =
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+    if (hasLargeText()) Group {
+        for ((choice, title) in choices) {
+            Line(Modifier.selectable(choice == value, role = Role.RadioButton) { onChange(choice) }) {
+                RadioButton(choice == value, null)
+                Text(title, Modifier.weight(1f))
+            }
+        }
+    }
+    else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         choices.forEachIndexed { index, (choice, title) ->
             SegmentedButton(
                 choice == value, { onChange(choice) }, SegmentedButtonDefaults.itemShape(index, choices.size),

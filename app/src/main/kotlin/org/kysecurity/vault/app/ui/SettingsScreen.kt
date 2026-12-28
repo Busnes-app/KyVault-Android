@@ -200,14 +200,13 @@ private fun Account(model: AppModel) {
                 )
             }
         }
-        ActionLine("Sync now", Icons.Rounded.Sync, trailing = {
+        val last = model.lastSync?.toEpochMilli()?.let {
+            val now = System.currentTimeMillis()
+            if (now - it in 0 until DateUtils.MINUTE_IN_MILLIS) "Just now"
+            else DateUtils.getRelativeTimeSpanString(it, now, DateUtils.MINUTE_IN_MILLIS).toString()
+        }
+        ActionLine("Sync now", Icons.Rounded.Sync, detail = last.takeIf { !model.isSyncing }, trailing = {
             if (model.isSyncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            else model.lastSync?.let {
-                Text(
-                    DateUtils.getRelativeTimeSpanString(it.toEpochMilli(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString(),
-                    color = palette.secondary, style = MaterialTheme.typography.bodySmall,
-                )
-            }
         }) { model.scope.launch { model.sync(asked = true) } }
     }
 }

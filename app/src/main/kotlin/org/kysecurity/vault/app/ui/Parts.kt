@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -64,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -166,10 +168,14 @@ fun Line(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: 
 @Composable
 fun ActionLine(
     title: String, icon: ImageVector?, modifier: Modifier = Modifier, color: Color = LocalPalette.current.text,
-    trailing: @Composable () -> Unit = {}, onClick: () -> Unit,
+    detail: String? = null, trailing: @Composable () -> Unit = {}, onClick: () -> Unit,
 ) = Line(modifier, onClick) {
     if (icon != null) Icon(icon, null, tint = if (color == LocalPalette.current.text) LocalPalette.current.accent else color)
-    Text(title, Modifier.weight(1f), color)
+    if (detail == null) Text(title, Modifier.weight(1f), color)
+    else Apart {
+        Text(title, Modifier.padding(end = 14.dp), color)
+        Text(detail, Modifier.align(Alignment.CenterVertically), LocalPalette.current.secondary, style = MaterialTheme.typography.bodySmall)
+    }
     trailing()
 }
 
@@ -190,9 +196,13 @@ fun FactLine(title: String, value: String) = Line(Modifier.semantics(mergeDescen
 
 /** Two texts at the two ends of a line, or below each other where they don't fit, as with large text. */
 @Composable
-private fun RowScope.Apart(content: @Composable () -> Unit) = FlowRow(
-    Modifier.weight(1f), Arrangement.SpaceBetween, Arrangement.spacedBy(2.dp),
-) { content() }
+private fun RowScope.Apart(content: @Composable FlowRowScope.() -> Unit) = FlowRow(
+    Modifier.weight(1f), Arrangement.SpaceBetween, Arrangement.spacedBy(2.dp), content = content,
+)
+
+/** True where the person has asked for text so large that things side by side no longer fit. */
+@Composable
+fun hasLargeText(): Boolean = LocalDensity.current.fontScale > 1.3f
 
 /** A line that shows a choice and offers the others in a dialog. */
 @Composable
