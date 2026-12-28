@@ -397,7 +397,8 @@ class Walkthrough {
             preferences.lockAfter = usual
         }
         phone.tap(By.res("save"))
-        phone.find(By.res("edit"))
+        // A restored edit has no page under it but the list.
+        phone.find(By.res("search"))
         phone.find(By.text("nobody"))
     }
 
