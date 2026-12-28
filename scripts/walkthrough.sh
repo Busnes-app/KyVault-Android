@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Walks through the app on an emulator, against the server of test-server.sh. Build both APKs first; see ci.yml.
+# Pictures and what was on screen at a failure go to build/walkthrough.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/adb-limit.sh
+. scripts/adb-limit.sh
+trap stop_frozen_emulator EXIT
+
+# It sets a PIN and removes the app with all it holds, so never on somebody's phone.
+if [ "$(adb shell getprop ro.boot.qemu < /dev/null | tr -d '\r')" != 1 ]; then
+  echo "This is not an emulator." >&2
+  exit 1
+fi
+package=org.kysecurity.vault.dev
+out=build/walkthrough
+codes=$(cat build/test-server/codes)
+rm -rf "$out"
+mkdir -p "$out"
+
+sh scripts/emulator-ready.sh settle
+for setting in "global hide_error_dialogs 1" "global stay_on_while_plugged_in 7" "system screen_off_timeout 1800000" \
+  "secure lock_screen_lock_after_timeout 1800000" "secure immersive_mode_confirmations confirmed" "secure show_ime_with_hard_keyboard 0"; do
+  # shellcheck disable=SC2086 # three words
+  adb shell settings put $setting < /dev/null
+done
+adb shell svc power stayon true < /dev/null
+adb shell input keyevent KEYCODE_WAKEUP < /dev/null
+adb shell wm dismiss-keyguard < /dev/null || true
+adb shell locksettings set-pin 1234 < /dev/null
+
+for name in $package $package.test; do adb uninstall "$name" > /dev/null 2>&1 || true; done
+ADB_LIMIT=180 adb install app/build/outputs/apk/debug/app-debug.apk
+ADB_LIMIT=180 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+sh scripts/emulator-ready.sh windows
+
+collect() {
+  adb pull "/sdcard/Android/data/$package/files/pictures/." "$out" > /dev/null || true
+  adb logcat -d -v time > "$out/logcat.txt" || true
+}
+
+# `am instrument` ends with 0 even when a test fails, so its words are read.
+part() {
+  echo "== $1"
+  adb shell am force-stop $package < /dev/null
+  ADB_LIMIT=300 adb shell am instrument -w -e class "org.kysecurity.vault.app.Walkthrough#$1" \
+    -e server 10.0.2.2:8443 -e codes "$codes" $package.test/androidx.test.runner.AndroidJUnitRunner < /dev/null | tee "$out/$1.txt"
+  if ! grep -q '^OK (1 test)' "$out/$1.txt"; then
+    collect
+    echo "FAILED: $1" >&2
+    exit 1
+  fi
+}
+
+part a_signIn
+part b_findAndShow
+part c_addAndChange
+part d_lockAndLook
+adb shell cmd connectivity airplane-mode enable < /dev/null
+part e_offline
+adb shell cmd connectivity airplane-mode disable < /dev/null
+for _ in $(seq 30); do adb shell ping -c 1 -W 1 10.0.2.2 < /dev/null > /dev/null 2>&1 && break; sleep 1; done
+part f_signInAgain
+part g_signOut
+part h_secondStep
+collect
+
+# Nothing of the vault may be in the log of the phone.
+if grep -nE 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|only-Secret-1|correct horse battery' "$out/logcat.txt"; then
+  echo "Contents of the vault are in the log." >&2
+  exit 1
+fi
+echo "All parts passed."

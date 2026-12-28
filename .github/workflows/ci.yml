@@ -12,6 +12,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Never add --write-verification-metadata here: CI must fail on an unrecorded artifact.
 jobs:
   test:
     name: tests and licences
@@ -31,7 +32,6 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: tune Gradle for CI
         run: mkdir -p ~/.gradle && printf 'org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' > ~/.gradle/gradle.properties
-      # Never add --write-verification-metadata here: CI must fail on an unrecorded artifact.
       - name: unit tests and licences
         run: ./gradlew --parallel :kit:test checkLicences
       - name: test report
@@ -40,4 +40,92 @@ jobs:
         with:
           name: test-reports
           path: '*/build/reports/tests/'
+          if-no-files-found: ignore
+
+  app:
+    name: app builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: tune Gradle for CI
+        run: mkdir -p ~/.gradle && printf 'org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' > ~/.gradle/gradle.properties
+      - name: lint, manifest and builds
+        run: |
+          ./gradlew --parallel :app:lintDebug :app:lintRelease :app:assembleStaging :app:assembleRelease \
+            :app:checkExportedComponentsDebug :app:checkExportedComponentsStaging :app:checkExportedComponentsRelease
+      - name: no Google services in the app
+        run: |
+          mapping=app/build/outputs/mapping/release/mapping.txt
+          test -s "$mapping"
+          if grep -E '^com\.google\.(firebase|android\.gms|android\.play|mlkit)\.' "$mapping"; then exit 1; fi
+      - name: lint report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lint-reports
+          path: app/build/reports/
+          if-no-files-found: ignore
+
+  walkthrough:
+    name: walkthrough on an emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: tune Gradle for CI
+        run: mkdir -p ~/.gradle && printf 'org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' > ~/.gradle/gradle.properties
+      - name: start the test server
+        run: scripts/test-server.sh
+      - name: try the server and build the app for it
+        env:
+          VAULT_TEST_SERVER: localhost:8443
+        run: |
+          export VAULT_TEST_CA="$PWD/build/test-server/ca.pem" VAULT_TEST_NOTES="$PWD/build/test-server/codes"
+          ./gradlew --parallel --continue :kit:test --tests '*ServerTests' :app:assembleDebug :app:assembleDebugAndroidTest \
+            -PtestServer=build/test-server/res -PallowScreenshots=true
+      - name: let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: walk through the app
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: scripts/walkthrough.sh
+      - name: server log
+        if: failure()
+        run: docker logs --tail 80 vault-test-server
+      - name: pictures and reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walkthrough
+          path: |
+            build/walkthrough/
+            kit/build/reports/tests/
           if-no-files-found: ignore

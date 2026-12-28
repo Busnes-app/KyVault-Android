@@ -42,6 +42,11 @@ dependencies {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     maxHeapSize = "1g"
+    // ServerTests ask a running server, so what they found before says nothing.
+    val asksServer = providers.environmentVariable("VAULT_TEST_SERVER").isPresent
+    inputs.property("asksServer", asksServer)
+    outputs.upToDateWhen { !asksServer }
+    outputs.doNotCacheIf("asks a running server") { asksServer }
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 

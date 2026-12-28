@@ -12,8 +12,9 @@ val permissive = mapOf(
     "ISC" to Regex("""isc( license)?""", RegexOption.IGNORE_CASE),
 )
 
-val shipped = configurations.named(extra["shippedConfiguration"] as String)
-val listFile = layout.projectDirectory.file("contents.txt").asFile
+val shipped = extra["shippedConfiguration"] as String
+val listFile = layout.projectDirectory.file("src/main/res/raw/contents.txt").asFile.takeIf { it.parentFile.exists() }
+    ?: layout.projectDirectory.file("contents.txt").asFile
 
 fun Element.child(name: String): Element? =
     (0 until childNodes.length).map { childNodes.item(it) }.filterIsInstance<Element>().firstOrNull { it.tagName == name }
@@ -39,7 +40,7 @@ fun licences(coordinates: String): List<String> {
 
 fun contents(): String {
     val refused = mutableListOf<String>()
-    val lines = shipped.get().incoming.resolutionResult.allComponents
+    val lines = configurations.getByName(shipped).incoming.resolutionResult.allComponents
         .mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }
         .map { "${it.group}:${it.module}:${it.version}" }.distinct().sorted()
         .map { module ->

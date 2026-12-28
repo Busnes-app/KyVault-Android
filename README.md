@@ -2,8 +2,18 @@
 
 A password manager for Krotri accounts and for your own Vaultwarden-compatible server, written in Kotlin from the ground up.
 
-**There is no app to install yet.** So far this repository holds the part underneath, `kit`: encryption, the item model, the
-server API, sign-in, one-time codes and the password generator, all with tests.
+**It is being built, and there is no release yet.** What is in the code so far:
+
+- Sign-in with a master password on your own server, with a second step, and with a Krotri account through the browser
+- Unlock with fingerprint, face or the device lock; the keys are held by the Android Keystore
+- The whole vault offline, encrypted on the phone
+- Logins, cards, identities, bank accounts and notes, with search, folders, favourites and trash
+- One-time codes and a password generator
+- Light and dark
+
+Still missing: filling in passwords in apps and browsers, passkeys, opening attachments, import and export.
+
+Sign-in with a Krotri account has not been tried against a live server. Nothing has been tried on a real phone.
 
 Developers: see [AGENTS.md](AGENTS.md) for the layout, the build and the rules.
 
@@ -16,7 +26,8 @@ contains no code from Bitwarden's apps or SDK, and changes must keep it that way
 
 [MIT](LICENSE). Parts by others keep their own licences:
 
-- Libraries: listed with their licences in [`contents.txt`](kit/contents.txt)
+- Libraries: listed with their licences in [`contents.txt`](app/src/main/res/raw/contents.txt)
+- Space Grotesk typeface: [SIL Open Font License 1.1](app/src/main/res/raw/space_grotesk_ofl.txt)
 - EFF word list: [CC BY 4.0](kit/src/main/resources/org/kysecurity/vault/WORDLIST-LICENSE.txt)
 - Public suffix list: [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/)
 

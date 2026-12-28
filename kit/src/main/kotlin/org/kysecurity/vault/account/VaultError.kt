@@ -46,4 +46,7 @@ sealed class VaultError(text: String) : Exception(text, null, false, false) {
     data object NoScreenLock : VaultError("Set a screen lock for this phone in Settings first. It protects your vault.")
     data object Cancelled : VaultError("Cancelled.")
     data object Storage : VaultError("The vault could not be saved on this phone. Check the free space and try again.")
+    data object KeyStorage : VaultError(
+        "This phone's key storage did not answer. Try again, or restart the phone. Nothing was erased."
+    )
 }

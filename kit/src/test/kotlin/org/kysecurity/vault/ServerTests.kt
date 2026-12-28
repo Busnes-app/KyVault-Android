@@ -1,0 +1,248 @@
+package org.kysecurity.vault
+
+import java.io.File
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.time.Instant
+import java.util.UUID
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import org.kysecurity.vault.account.HTTPClient
+import org.kysecurity.vault.account.HTTPReply
+import org.kysecurity.vault.account.PasswordSignIn
+import org.kysecurity.vault.account.PhoneInfo
+import org.kysecurity.vault.account.SecondFactor
+import org.kysecurity.vault.account.ServerAddress
+import org.kysecurity.vault.account.Session
+import org.kysecurity.vault.account.VaultAPI
+import org.kysecurity.vault.account.VaultError
+import org.kysecurity.vault.crypto.EncString
+import org.kysecurity.vault.crypto.HKDF
+import org.kysecurity.vault.crypto.KDF
+import org.kysecurity.vault.crypto.MasterKey
+import org.kysecurity.vault.crypto.SealedContent
+import org.kysecurity.vault.crypto.VaultKey
+import org.kysecurity.vault.crypto.base64
+import org.kysecurity.vault.crypto.derive
+import org.kysecurity.vault.crypto.randomBytes
+import org.kysecurity.vault.crypto.utf8
+import org.kysecurity.vault.model.CustomField
+import org.kysecurity.vault.model.ItemContent
+import org.kysecurity.vault.model.ItemKind
+import org.kysecurity.vault.model.JSON
+import org.kysecurity.vault.model.LoginURI
+import org.kysecurity.vault.model.Vault
+import org.kysecurity.vault.tools.OneTimeCode
+
+/**
+ * Against a running server, which `scripts/test-server.sh` starts. Its answers are all that is known about it.
+ * [fillForTheWalkthrough] also makes the accounts the walkthrough on the emulator signs in to.
+ */
+@EnabledIfEnvironmentVariable(named = "VAULT_TEST_SERVER", matches = ".+")
+class ServerTests {
+    private val server = ServerAddress.typed(System.getenv("VAULT_TEST_SERVER") ?: "unused.test")!!
+    private val transport by lazy { HTTPClient(client = trusting(File(System.getenv("VAULT_TEST_CA")))).send() }
+
+    private fun HTTPClient.send() = ::send
+
+    private fun trusting(authority: File): OkHttpClient {
+        val certificate = authority.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setCertificateEntry("test", certificate) }
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
+            init(store)
+            trustManagers.filterIsInstance<X509TrustManager>().single()
+        }
+        val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+        return OkHttpClient.Builder().sslSocketFactory(context.socketFactory, trust).build()
+    }
+
+    private suspend fun post(path: String, body: JSON): HTTPReply =
+        transport(VaultAPI.request("POST", server.origin + path).body("application/json", body.data))
+
+    /** Makes an account the way a web vault does. */
+    private suspend fun register(email: String, password: String, kdf: KDF = KDF.PBKDF2(600_000)) {
+        val userKey = randomBytes(64)
+        val master = kdf.derive(password.utf8, email.utf8)
+        val stretched = VaultKey.AesHmac(HKDF.expand(master, "enc".utf8), HKDF.expand(master, "mac".utf8))
+        val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        var body = JSON.of(
+            "email" to JSON.Text(email), "name" to JSON.Text("Test"),
+            "masterPasswordHash" to JSON.Text(MasterKey(password, email, kdf).loginHash()),
+            "key" to JSON.Text(EncString.encrypt(userKey, SealedContent.BYTES, stretched)),
+            "keys" to JSON.of(
+                "publicKey" to JSON.Text(pair.public.encoded.base64),
+                "encryptedPrivateKey" to
+                    JSON.Text(EncString.encrypt(pair.private.encoded, SealedContent.BYTES, VaultKey.decode(userKey))),
+            ),
+        )
+        body = when (kdf) {
+            is KDF.PBKDF2 -> body.with("kdf", JSON.Num(0)).with("kdfIterations", JSON.Num(kdf.iterations.toLong()))
+            is KDF.Argon2id -> body.with("kdf", JSON.Num(1)).with("kdfIterations", JSON.Num(kdf.iterations.toLong()))
+                .with("kdfMemory", JSON.Num(kdf.memoryMiB.toLong())).with("kdfParallelism", JSON.Num(kdf.parallelism.toLong()))
+        }
+        val reply = post("/identity/accounts/register", body)
+        assertTrue(reply.isSuccess, "Registering: ${reply.status} ${reply.body.decodeToString()}")
+    }
+
+    private inner class Person(val email: String, val password: String) {
+        val phone = PhoneInfo(UUID.randomUUID().toString(), "Test phone")
+        lateinit var api: VaultAPI
+        lateinit var key: VaultKey
+
+        fun signIn() = PasswordSignIn(server, email, phone, null, transport)
+
+        fun use(signedIn: Pair<Session, VaultKey>) {
+            api = VaultAPI(signedIn.first, transport) {}
+            key = signedIn.second
+        }
+
+        suspend fun vault(): Vault = Vault.open(api.sync(), key, isNew = true)
+
+        suspend fun add(content: ItemContent, folderID: String? = null, favorite: Boolean = false, needsCheck: Boolean = false) =
+            vault().let { it.replacing(api.saveItem(it.saveRequest(content, null, folderID, favorite, needsCheck), null)).second }
+
+        /** Turns on codes from an authenticator app and returns its key. */
+        suspend fun useCodes(): String {
+            val hash = JSON.Text(MasterKey(password, email, KDF.PBKDF2(600_000)).loginHash())
+            val secret = api.call("POST", "/api/two-factor/get-authenticator", JSON.of("masterPasswordHash" to hash).data)
+                .json["key"]!!.string!!
+            api.call("PUT", "/api/two-factor/authenticator", JSON.of(
+                "masterPasswordHash" to hash, "key" to JSON.Text(secret),
+                "token" to JSON.Text(OneTimeCode.parse(secret)!!.code()),
+            ).data)
+            return secret
+        }
+    }
+
+    private fun login(name: String, username: String, password: String, vararg sites: String) = ItemContent(
+        ItemKind.LOGIN, name, values = mapOf("username" to username, "password" to password), uris = sites.map { LoginURI(it) },
+    )
+
+    @Test fun aVaultFromSignInToTrash() = runBlocking {
+        val person = Person("${UUID.randomUUID()}@example.test", "correct horse battery")
+        register(person.email, person.password)
+
+        val refused = runCatching { person.signIn().start("wrong") }.exceptionOrNull()
+        assertTrue(refused is VaultError.Refused, "A wrong password: $refused")
+        person.use(person.signIn().start(person.password))
+        assertEquals(person.email, person.vault().email)
+        assertTrue(person.api.revision() > 0)
+
+        // Every kind the app makes comes back as it was written.
+        for (kind in ItemKind.creatable) {
+            val written = ItemContent(
+                kind, "One ${kind.title()}", "Some notes", kind.fields.associate { it.id to if (it.id == "totp") "JBSWY3DPEHPK3PXP" else "1${it.id}" },
+                fields = listOf(CustomField("Hidden one", "secret", CustomField.Kind.HIDDEN)),
+            )
+            val saved = runCatching { person.add(written) }
+            if (kind == ItemKind.BANK_ACCOUNT && saved.exceptionOrNull() is VaultError.Refused) {
+                println("The server does not know bank accounts: ${saved.exceptionOrNull()?.message}")
+                continue
+            }
+            val read = person.vault().items.single { it.id == saved.getOrThrow().id }.content!!
+            assertEquals(written.name, read.name)
+            assertEquals(written.notes, read.notes)
+            assertEquals(written.values, read.values.filterValues(String::isNotEmpty), kind.name)
+            assertEquals("secret", read.fields.single().value)
+        }
+
+        val made = person.add(login("Fern Mail", "ada", "first", "https://mail.example.test"))
+        val before = person.vault()
+        val old = before.items.single { it.id == made.id }
+        val changed = before.saveRequest(old.content!!.with("password", "second"), old, null, false, false)
+        person.api.saveItem(changed, old.id)
+        // The same change once more comes from a version that is no longer the newest.
+        val stale = runCatching { person.api.saveItem(changed, old.id) }.exceptionOrNull()
+        assertEquals(VaultError.ChangedElsewhere, stale)
+        val now = person.vault().items.single { it.id == made.id }
+        assertEquals("second", now.content!!.password)
+        assertEquals(listOf("first"), now.content.history.map { it.password })
+
+        person.api.saveFolder(person.vault().folderRequest("Travel"), null)
+        val folder = person.vault().folders.single()
+        assertEquals("Travel", folder.name)
+        person.api.placeItem(made.id, folder.id, true)
+        person.vault().items.single { it.id == made.id }.let {
+            assertEquals(folder.id, it.folderID)
+            assertTrue(it.isFavorite)
+        }
+        person.api.deleteFolder(folder.id)
+        assertTrue(person.vault().folders.isEmpty())
+
+        person.api.trashItem(made.id)
+        assertTrue(person.vault().items.single { it.id == made.id }.isDeleted)
+        person.api.restoreItem(made.id)
+        assertFalse(person.vault().items.single { it.id == made.id }.isDeleted)
+        person.api.trashItem(made.id)
+        person.api.deleteItemForever(made.id)
+        assertTrue(person.vault().items.none { it.id == made.id })
+    }
+
+    @Test fun tokensAreRenewed() = runBlocking {
+        val person = Person("${UUID.randomUUID()}@example.test", "correct horse battery")
+        register(person.email, person.password, KDF.Argon2id(3, 64, 4))
+        person.use(person.signIn().start(person.password))
+        val first = person.api.session
+        assertNotNull(first.refreshToken)
+        val saved = ArrayList<Session>()
+        val later = VaultAPI(first.copy(expires = Instant.EPOCH), transport) { saved.add(it) }
+        assertTrue(later.revision() > 0)
+        assertEquals(1, saved.size)
+    }
+
+    @Test fun aSecondStep() = runBlocking {
+        val person = Person("${UUID.randomUUID()}@example.test", "correct horse battery")
+        register(person.email, person.password)
+        person.use(person.signIn().start(person.password))
+        val secret = person.useCodes()
+        val again = person.signIn()
+        val asked = runCatching { again.start(person.password) }.exceptionOrNull()
+        assertEquals(VaultError.NeedsCode(listOf(SecondFactor.AUTHENTICATOR)), asked)
+        val wrong = runCatching { again.finish(SecondFactor.AUTHENTICATOR to "000000") }.exceptionOrNull()
+        assertTrue(wrong is VaultError.Refused, "A wrong code: $wrong")
+        // A server may take each code only once, and the one of this half minute turned the second step on.
+        person.use(again.finish(SecondFactor.AUTHENTICATOR to OneTimeCode.parse(secret)!!.code(Instant.now().plusSeconds(30))))
+        assertEquals(person.email, person.vault().email)
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "VAULT_TEST_NOTES", matches = ".+")
+    fun fillForTheWalkthrough() = runBlocking {
+        val walker = Person("walker@example.test", "correct horse battery")
+        register(walker.email, walker.password)
+        walker.use(walker.signIn().start(walker.password))
+        walker.api.saveFolder(walker.vault().folderRequest("Travel"), null)
+        val travel = walker.vault().folders.single().id
+        walker.add(
+            login("Fern Mail", "ada@fernmail.test", "Quiet-Harbour-52", "https://fernmail.test").with("totp", "JBSWY3DPEHPK3PXP"),
+            favorite = true,
+        )
+        walker.add(login("Harbour Rail", "ada.l", "ticket-Lantern-7", "https://rail.example.test"), travel)
+        walker.add(login("Test Form", "form-person", "form-Secret-1", "androidapp://org.kysecurity.vault.dev.test"))
+        walker.add(login("Web Form", "web-person", "web-Secret-1", "https://form.example.test"))
+        walker.add(login("Locked Drawer", "ada", "drawer-Secret-1", "https://drawer.example.test"), needsCheck = true)
+        walker.add(ItemContent(
+            ItemKind.CARD, "Everyday card",
+            values = mapOf("cardholderName" to "Ada Example", "number" to "4111111111111111", "expMonth" to "4", "expYear" to "2031", "code" to "123"),
+        ))
+        walker.add(ItemContent(ItemKind.SECURE_NOTE, "Bicycle lock", "Left, right, left"))
+
+        val second = Person("second@example.test", "correct horse battery")
+        register(second.email, second.password)
+        second.use(second.signIn().start(second.password))
+        second.add(login("Only Item", "sam", "only-Secret-1", "https://only.example.test"))
+        File(System.getenv("VAULT_TEST_NOTES")).writeText(second.useCodes())
+    }
+
+    private fun ItemKind.title() = name.lowercase()
+}

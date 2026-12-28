@@ -26,8 +26,9 @@ weakness to the owner, never in an issue or a commit message.
 | Folder | What is in it |
 | --- | --- |
 | `kit` | Encryption, item model, server API, session, code and password tools. Plain Kotlin without Android |
+| `app` | The Android app: screens in Compose, keys in the Keystore, the offline copy. Thin where it can be; logic with rules goes in `kit` |
 | `kit/src/test/resources/vectors` | Test vectors shared with the iPhone app and the Krotri servers. Do not edit them to make a test pass |
-| `scripts` | Tools that renew files in this repository |
+| `scripts` | Tools that renew files, the test server, and the walkthrough on an emulator |
 
 ## Contracts
 
@@ -49,7 +50,12 @@ Needs JDK 21 or later and the Android SDK.
 
 ```sh
 ./gradlew :kit:test checkLicences
+./gradlew :app:lintDebug :app:lintRelease :app:assembleRelease :app:checkExportedComponentsRelease
 ```
+
+CI also starts a real vault server (`scripts/test-server.sh`), runs `ServerTests` against it and walks through the app on an
+emulator (`scripts/walkthrough.sh`). The walkthrough refuses to run on a real phone: it sets a PIN and removes the app.
+Its pictures are in the `walkthrough` artifact of the CI run.
 
 `gradle/verification-metadata.xml` holds a checksum for every library and build tool. After changing a version run
 `./gradlew --write-verification-metadata sha256 <the tasks CI runs>` on your own machine and commit the result. Never add that

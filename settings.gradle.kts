@@ -36,4 +36,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "KyVault-Android"
-include(":kit")
+include(":kit", ":app")
