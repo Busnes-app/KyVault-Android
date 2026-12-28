@@ -45,6 +45,7 @@ class VaultCache(directory: File) {
 
     private val file = File(directory, "vault.sealed")
     private val draft = File(directory, "draft.sealed")
+    private val movingDraft = File(directory, "draft.moving")
     private val erasing = File(directory, "erasing")
 
     fun save(content: Content, key: StoredKey) {
@@ -85,13 +86,41 @@ class VaultCache(directory: File) {
     /** Null takes it away. It is bound to the user key itself, which a repeated sign-in brings back under a new name. */
     fun saveDraft(content: Draft?, key: StoredKey) {
         if (content == null) return removeDraft()
+        // A move that the app did not live to finish: the newer draft may not stay behind an older one.
+        if (openDraft(movingDraft, key) != null) finishDraftMove()
+        writeDraft(draft, content, key)
+        movingDraft.delete()
+    }
+
+    /**
+     * Lays the draft down for a new user key, beside the one for the key before, and makes sure that it opens. Until
+     * [finishDraftMove] both are there, so whichever key the copy names in the end finds its own.
+     */
+    fun moveDraft(content: Draft, key: StoredKey) {
+        writeDraft(movingDraft, content, key)
+        if (openDraft(movingDraft, key) == null) throw VaultError.Storage
+    }
+
+    fun finishDraftMove() {
+        try {
+            Files.move(movingDraft.toPath(), draft.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: IOException) {
+            // It is found where it is, too.
+        }
+    }
+
+    fun giveUpDraftMove() { movingDraft.delete() }
+
+    private fun writeDraft(file: File, content: Draft, key: StoredKey) {
         val nonce = randomBytes(NONCE_BYTES)
-        replaceFile(draft, nonce + AES.sealGCM(content.encode(), key(key.key, DRAFT), nonce, DRAFT))
+        replaceFile(file, nonce + AES.sealGCM(content.encode(), key(key.key, DRAFT), nonce, DRAFT))
     }
 
     /** Null when there is none this key opens. What can't be opened is left where it is. */
-    fun loadDraft(key: StoredKey): Draft? = try {
-        val data = draft.readBytes()
+    fun loadDraft(key: StoredKey): Draft? = openDraft(movingDraft, key) ?: openDraft(draft, key)
+
+    private fun openDraft(file: File, key: StoredKey): Draft? = try {
+        val data = file.readBytes()
         if (data.size < NONCE_BYTES) null
         else Draft.decode(AES.openGCM(data.from(NONCE_BYTES), key(key.key, DRAFT), data.copyOf(NONCE_BYTES), DRAFT))
     } catch (_: IOException) {
@@ -100,11 +129,13 @@ class VaultCache(directory: File) {
         null
     }
 
-    val hasDraft: Boolean get() = draft.exists()
+    val hasDraft: Boolean get() = draft.exists() || movingDraft.exists()
 
     fun removeDraft() {
-        draft.delete()
-        File(draft.path + ".next").delete()
+        for (file in listOf(draft, movingDraft)) {
+            file.delete()
+            File(file.path + ".next").delete()
+        }
     }
 
     /** The person's sign-out has begun. Should the app end before it is done, the next start finishes it. */

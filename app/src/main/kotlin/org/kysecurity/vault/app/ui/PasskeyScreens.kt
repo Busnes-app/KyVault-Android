@@ -112,11 +112,12 @@ fun SavePasskeyScreen(
                 if (item?.needsCheck == true || !model.wasJustUnlocked) model.presence.check("Save a passkey for $site")
                 val content = item?.content ?: ItemContent(ItemKind.LOGIN, creation.siteName.ifBlank { site }, uris = listOf(LoginURI("https://$site")))
                     .with("username", creation.userName)
-                // The site hears of the passkey only once the server has it, so that none is lost with this phone.
-                val saved = model.save(
+                // The site hears of the passkey only once the server has it, so that none is lost with this phone. That
+                // this phone's copy may still lack it is no reason to turn it down: it would stay in the vault, unknown to the site.
+                val outcome = model.save(
                     content.adding(made.passkey), item, item?.folderID, item?.isFavorite ?: false, item?.needsCheck ?: false,
                 )
-                if (saved) onSaved(made)
+                if (outcome != AppModel.Outcome.FAILED) onSaved(made)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (error != VaultError.Cancelled) model.problem = model.message(error)

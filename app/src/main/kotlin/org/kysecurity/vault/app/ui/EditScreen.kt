@@ -80,10 +80,8 @@ fun EditScreen(model: AppModel, navigator: Navigator, page: Route.Edit) {
         isSaving = true
         model.scope.launch {
             val new = draft.copy(content = draft.content.copy(uris = draft.content.uris.filter { it.uri.isNotBlank() }))
-            if (model.save(new, base.takeIf { !asNew }) { isTaken = true }) {
-                navigator.close(page)
-                if (model.problem == null) model.show(if (asNew) "Saved" else "Changes saved")
-            }
+            val outcome = model.save(new, base.takeIf { !asNew }) { isTaken = true }
+            if (model.tell(outcome, if (asNew) "Saved" else "Changes saved")) navigator.close(page)
             isSaving = false
         }
     }

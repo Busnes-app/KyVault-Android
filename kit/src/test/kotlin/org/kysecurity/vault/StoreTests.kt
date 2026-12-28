@@ -38,16 +38,18 @@ private class FakeSecrets : PhoneSecrets {
     @Volatile var refusesKey = false
     /** Runs before each write, to look at what lies on the phone if the app ends there. */
     var beforeKey: () -> Unit = {}
+    var beforeSession: () -> Unit = {}
+    var beforeRemoving: () -> Unit = {}
     val keys = ConcurrentHashMap<UUID, VaultKey>()
     val token: String? get() = session?.accessToken
 
-    override fun saveSession(session: Session) { if (refusesSession) throw VaultError.Storage else this.session = session }
+    override fun saveSession(session: Session) { beforeSession(); if (refusesSession) throw VaultError.Storage else this.session = session }
     override fun addUserKey(key: StoredKey) {
         beforeKey()
         if (refusesKey) throw VaultError.NoScreenLock else keys[key.id] = key.key
     }
     override fun removeUserKey(id: UUID) { keys.remove(id) }
-    override fun removeOtherUserKeys(id: UUID) { keys.keys.retainAll(setOf(id)) }
+    override fun removeOtherUserKeys(id: UUID) { beforeRemoving(); keys.keys.retainAll(setOf(id)) }
     override fun erase() { session = null; keys.clear() }
 }
 
@@ -165,6 +167,78 @@ class StoreTests {
         new.save(draft, again)
         new.erase()
         nothingIsLeft()
+    }
+
+    /** After a change of the user key only the old one opens the draft on this phone. */
+    @Test fun aDraftMovesToANewUserKey() {
+        val first = key()
+        val second = key()
+        val old = signedIn(first)
+        val draft = Draft(null, null, written, null, favorite = false, needsCheck = false)
+        old.save(draft, first)
+        // Whatever the last step before the copy is, the app may end there: the old key still finds its draft.
+        secrets.beforeSession = {
+            assertEquals("one", opened)
+            assertEquals(draft, cache.loadDraft(first))
+            assertEquals(draft, cache.loadDraft(second))
+        }
+        secrets.beforeRemoving = { assertEquals(draft, VaultCache(directory).loadDraft(second)) }
+        val new = store().also { it.activate(session(token = "two"), second, content("two"), old, draft) }
+        assertEquals("two", opened)
+        assertEquals(setOf(second.id), secrets.keys.keys.toSet())
+        assertEquals(setOf("vault.sealed", "draft.sealed"), directory.list()!!.toSet())
+        new.save(null as Draft?, second)
+        assertFalse(cache.hasDraft)
+    }
+
+    @ParameterizedTest @ValueSource(strings = ["draft", "session", "copy"])
+    fun aFailedMoveKeepsTheDraftAndItsKey(failing: String) {
+        val first = key()
+        val second = key()
+        val old = signedIn(first)
+        val draft = Draft(null, null, written, null, favorite = false, needsCheck = false)
+        old.save(draft, first)
+        if (failing == "session") secrets.refusesSession = true
+        else File(directory, if (failing == "draft") "draft.moving.next" else "vault.sealed.next").let { it.mkdir(); File(it, "in the way").createNewFile() }
+        refuses(VaultError.Storage) { store().activate(session(token = "two"), second, content("two"), old, draft) }
+        assertEquals("one", opened)
+        assertEquals(setOf(first.id), secrets.keys.keys.toSet())
+        assertEquals(draft, cache.loadDraft(first))
+        assertNull(cache.loadDraft(second))
+    }
+
+    /** The app may end between any two steps of a move. */
+    @Test fun aMoveIsFinishedLater() {
+        val first = key()
+        val second = key()
+        val old = signedIn(first)
+        fun draft(name: String) = Draft(null, null, written.copy(name = name), null, favorite = false, needsCheck = false)
+        old.save(draft("one"), first)
+        cache.moveDraft(draft("two"), second)
+        assertEquals(draft("one"), cache.loadDraft(first))
+        assertEquals(draft("two"), cache.loadDraft(second))
+        // What is written from then on takes the place of both.
+        cache.saveDraft(draft("three"), second)
+        assertEquals(draft("three"), VaultCache(directory).loadDraft(second))
+        assertEquals(setOf("vault.sealed", "draft.sealed"), directory.list()!!.toSet())
+    }
+
+    /** A draft that nothing could open yet may still be opened later, so its key stays until it is replaced. */
+    @Test fun anUnreadDraftKeepsItsKey() {
+        val first = key()
+        val second = key()
+        val old = signedIn(first)
+        val draft = Draft(null, null, written, null, favorite = false, needsCheck = false)
+        old.save(draft, first)
+        val new = store().also { it.activate(session(token = "two"), second, content("two"), old) }
+        assertEquals("two", opened)
+        assertEquals(setOf(first.id, second.id), secrets.keys.keys.toSet())
+        assertEquals(draft, cache.loadDraft(first))
+        // The next sign-in finds it with the key that stayed.
+        val third = StoredKey(second.key)
+        store().activate(session(token = "three"), third, content("three"), new, draft)
+        assertEquals(setOf(third.id), secrets.keys.keys.toSet())
+        assertEquals(draft, cache.loadDraft(third))
     }
 
     @Test fun aChangeGoesIntoTheCopy() {

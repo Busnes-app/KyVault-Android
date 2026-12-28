@@ -1,5 +1,6 @@
 package org.kysecurity.vault
 
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.time.Instant
 import java.util.Collections
@@ -20,6 +21,8 @@ import org.kysecurity.vault.crypto.hmacSHA256
 import org.kysecurity.vault.crypto.randomBytes
 import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.Vault
+import org.kysecurity.vault.model.VaultAttachment
+import org.kysecurity.vault.model.VaultItem
 
 /** `vectors/v1.json` and `v2.json` hold throwaway accounts made with another implementation of both formats. */
 object Vectors {
@@ -80,6 +83,10 @@ fun reply(status: Int, json: JSON = JSON.of(), date: Instant? = null) = HTTPRepl
 fun session(refresh: String? = "old-refresh", expires: Instant = Instant.now().plusSeconds(3600), token: String = "old") = Session(
     ServerAddress.typed("vault.example.test")!!, "a@example.test", null, "d", token, expires, refresh, isKrotri = false,
 )
+
+/** The whole of an attached file. */
+fun Vault.open(file: VaultAttachment, item: VaultItem, sealed: ByteArray): ByteArray =
+    ByteArrayOutputStream().also { open(file, item, sealed, it) }.toByteArray()
 
 /** An attached file, sealed as a web vault does it. */
 fun sealFile(content: ByteArray, key: VaultKey.AesHmac): ByteArray {

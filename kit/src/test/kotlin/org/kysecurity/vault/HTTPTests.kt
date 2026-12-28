@@ -19,7 +19,7 @@ import org.kysecurity.vault.account.HTTPClient
 import org.kysecurity.vault.account.HTTPRequest
 import org.kysecurity.vault.account.VaultError
 
-/** A server on this machine: `/size/N` sends N bytes in pieces, `/away` redirects, `/wait` never answers. */
+/** A server on this machine: `/size/N` sends N bytes in pieces, `/told/N` says beforehand how many, `/away` redirects, `/wait` never answers. */
 class HTTPTests {
     private val asked = CountDownLatch(1)
     private val done = CountDownLatch(1)
@@ -34,6 +34,12 @@ class HTTPTests {
             }
             exchange.close()
         }
+        createContext("/told/") { exchange ->
+            val size = exchange.requestURI.path.substringAfterLast('/').toInt()
+            exchange.sendResponseHeaders(200, if (size == 0) -1 else size.toLong())
+            runCatching { exchange.responseBody.use { it.write(ByteArray(size) { 7 }) } }
+            exchange.close()
+        }
         createContext("/away") { it.responseHeaders.add("Location", "/size/1"); it.sendResponseHeaders(302, -1); it.close() }
         createContext("/wait") { asked.countDown(); done.await(); it.close() }
         start()
@@ -42,16 +48,22 @@ class HTTPTests {
 
     @AfterEach fun stop() { done.countDown(); server.stop(0); threads.shutdownNow() }
 
-    private suspend fun get(path: String) = client.send(HTTPRequest("GET", "http://127.0.0.1:${server.address.port}$path"))
+    private suspend fun get(path: String, limit: Long = Long.MAX_VALUE) =
+        client.send(HTTPRequest("GET", "http://127.0.0.1:${server.address.port}$path", maxReply = limit).header("X-Test", "1"))
 
     @Test fun readsAnswersUpToTheLimit() {
-        for (size in listOf(0, 1, 1000)) {
-            val reply = runBlocking { get("/size/$size") }
-            assertEquals(200, reply.status)
-            assertTrue(reply.body.contentEquals(ByteArray(size) { 7 }))
+        for (way in listOf("size", "told")) {
+            for (size in listOf(0, 1, 1000)) {
+                val reply = runBlocking { get("/$way/$size") }
+                assertEquals(200, reply.status)
+                assertTrue(reply.body.contentEquals(ByteArray(size) { 7 }))
+            }
+            assertEquals(500, runBlocking { get("/$way/500", 500) }.body.size)
+            val refusal = VaultError.Refused("This is too large for the app.")
+            refuses(refusal) { get("/$way/501", 500) }
+            refuses(refusal) { get("/$way/1001") }
+            refuses(refusal) { get("/$way/900000") }
         }
-        refuses(VaultError.Refused("This is too large for the app.")) { get("/size/1001") }
-        refuses(VaultError.Refused("This is too large for the app.")) { get("/size/900000") }
         refuses(VaultError.Unreachable) { client.send(HTTPRequest("GET", "http://127.0.0.1:1/")) }
     }
 

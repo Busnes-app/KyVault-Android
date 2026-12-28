@@ -1,5 +1,6 @@
 package org.kysecurity.vault.model
 
+import java.io.OutputStream
 import java.text.Collator
 import java.text.Normalizer
 import java.time.Instant
@@ -78,6 +79,11 @@ private fun folded(text: String): String = Normalizer.normalize(text, Normalizer
 /** A file attached to an item. [name] is null when this app can't open it. [size] is what the server keeps, a little more than the file. */
 data class VaultAttachment(val id: String, val name: String?, val size: Long?) {
     override fun toString() = "VaultAttachment"
+
+    companion object {
+        /** A file is held in memory once, still encrypted. */
+        const val SIZE_LIMIT = 50L * 1024 * 1024
+    }
 }
 
 data class VaultFolder(val id: String, val name: String)
@@ -102,11 +108,11 @@ class Vault private constructor(
         return Vault(userID, email, items, folders, organizations, raw + (item.id to cipher), keys) to item
     }
 
-    /** The contents of a file of [item], from what the server keeps. */
-    fun open(file: VaultAttachment, item: VaultItem, sealed: ByteArray): ByteArray {
+    /** Writes the contents of a file of [item] to [to], from what the server keeps. Nothing is written unless it is whole. */
+    fun open(file: VaultAttachment, item: VaultItem, sealed: ByteArray, to: OutputStream) {
         val cipher = raw[item.id] ?: throw CryptoError.malformed()
         val entry = cipher["attachments"]?.array?.firstOrNull { it["id"]?.string == file.id } ?: throw CryptoError.malformed()
-        return SealedFile.open(sealed, keys.file(cipher, entry))
+        SealedFile.open(sealed, keys.file(cipher, entry), to)
     }
 
     /** What [draft] was begun on, so that a save still notices changes made since. Null for a new item, or when it is gone. */

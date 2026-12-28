@@ -115,7 +115,9 @@ class PhoneKeys(private val context: Context) : PhoneSecrets {
     /** The user key's name when there is no offline copy that says it. */
     fun userKeyID(): UUID? = userKeyIDs().firstOrNull()
 
-    private fun userKeyIDs(): List<UUID> = folder.list().orEmpty().filter { it.endsWith(USER_KEY) }
+    /** The newest first. There is more than one only while an unsaved edit still needs an older one. */
+    fun userKeyIDs(): List<UUID> = folder.listFiles().orEmpty().filter { it.name.endsWith(USER_KEY) }
+        .sortedByDescending { it.lastModified() }.map { it.name }
         .mapNotNull { name -> runCatching { UUID.fromString(name.removeSuffix(USER_KEY)) }.getOrNull() }
 
     override fun removeUserKey(id: UUID) {

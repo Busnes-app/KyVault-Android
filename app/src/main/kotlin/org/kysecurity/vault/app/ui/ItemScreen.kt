@@ -103,7 +103,7 @@ fun ItemScreen(model: AppModel, navigator: Navigator, page: Route.Item) {
 
     Page("", navigator::back, actions = {
         if (item.isDeleted) TextButton(
-            { model.scope.launch { if (model.restore(item)) { navigator.close(page); model.show("Restored") } } }, enabled = item.canDelete,
+            { model.scope.launch { if (model.tell(model.restore(item), "Restored")) navigator.close(page) } }, enabled = item.canDelete,
         ) { Text("Restore") } else {
             IconButton({ model.scope.launch { model.place(item, item.folderID, !item.isFavorite) } }) {
                 if (item.isFavorite) Icon(Icons.Rounded.Star, "Remove from favourites", tint = LocalPalette.current.accent)
@@ -121,7 +121,7 @@ fun ItemScreen(model: AppModel, navigator: Navigator, page: Route.Item) {
             ) {
                 close()
                 model.scope.launch {
-                    if (model.archive(item, !item.isArchived)) model.show(if (item.isArchived) "Taken out of the archive" else "Archived")
+                    model.tell(model.archive(item, !item.isArchived), if (item.isArchived) "Taken out of the archive" else "Archived")
                 }
             }
             MenuLine(if (item.isDeleted) "Delete forever" else "Move to trash", Icons.Rounded.Delete, isEnabled = item.canDelete) {
@@ -149,10 +149,8 @@ fun ItemScreen(model: AppModel, navigator: Navigator, page: Route.Item) {
         if (item.isDeleted) "Delete forever" else "Move to trash", { asksToDelete = false },
     ) {
         model.scope.launch {
-            if (if (item.isDeleted) model.deleteForever(item) else model.trash(item)) {
-                navigator.close(page)
-                model.show(if (item.isDeleted) "Deleted" else "Moved to the trash")
-            }
+            val outcome = if (item.isDeleted) model.deleteForever(item) else model.trash(item)
+            if (model.tell(outcome, if (item.isDeleted) "Deleted" else "Moved to the trash")) navigator.close(page)
         }
     }
     if (asksForFolder) ChoiceDialog(
@@ -263,6 +261,7 @@ private fun Files(model: AppModel, item: VaultItem) {
     var wanted by remember { mutableStateOf<VaultAttachment?>(null) }
     var isBusy by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<Uri?>(null) }
+    var warns by remember { mutableStateOf(false) }
     val create = rememberLauncherForActivityResult(CreateDocument("*/*")) { place ->
         val file = wanted
         if (place != null && file != null) model.scope.launch {
@@ -275,8 +274,8 @@ private fun Files(model: AppModel, item: VaultItem) {
         for (file in item.files) {
             val name = file.name
             Line(Modifier.tagged("file"), if (name == null || isBusy) null else ({
-                wanted = file
-                model.chooseFile { create.launch(name.map { if (it == '/' || it.isISOControl()) '_' else it }.joinToString("")) }
+                if ((file.size ?: 0) > VaultAttachment.SIZE_LIMIT) model.problem = "This file is too large for the app. Open it in the web vault."
+                else { wanted = file; warns = true }
             })) {
                 Icon(Icons.Rounded.AttachFile, null, tint = LocalPalette.current.secondary)
                 Column(Modifier.weight(1f)) {
@@ -293,8 +292,14 @@ private fun Files(model: AppModel, item: VaultItem) {
             }
         }
     }
+    if (warns) Question(
+        "Save without encryption?", "Anybody who can open the place you choose can read this file there.", "Choose a place", { warns = false },
+    ) {
+        val name = wanted?.name.orEmpty().map { if (it == '/' || it.isISOControl()) '_' else it }.joinToString("")
+        model.chooseFile { create.launch(name) }
+    }
     saved?.let { place ->
-        Question("File saved", "It is no longer encrypted there. Delete it when you don't need it any more.", "Open", { saved = null }, "Done") {
+        Question("File saved", "It is not encrypted there. Delete it when you don't need it any more.", "Open", { saved = null }, "Done") {
             val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(wanted?.name.orEmpty().substringAfterLast('.', "").lowercase())
             try {
                 context.startActivity(

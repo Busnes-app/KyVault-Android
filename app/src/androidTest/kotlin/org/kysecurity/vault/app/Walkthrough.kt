@@ -76,6 +76,8 @@ class Walkthrough {
         phone.tap(By.desc("Show"))
         phone.find(By.text("ticket-Lantern-7"))
         phone.tap("Season-ticket.txt")
+        phone.find(By.text("Save without encryption?"))
+        phone.tap("Choose a place")
         saveInFiles()
         phone.find(By.text("File saved"))
         phone.picture("file")
@@ -186,6 +188,36 @@ class Walkthrough {
         } finally {
             phone.shell("settings put system font_scale 1.0")
         }
+    }
+
+    /** A phone without room for its copy: the change is on the server, and nobody is told that it is saved here too. */
+    @Test fun ca_withoutRoom() {
+        val copy = phone.context.noBackupFilesDir
+        val block = File(copy, "vault.sealed.next")
+        fun change(name: String) {
+            phone.tap(By.res("edit"))
+            phone.type("username", name)
+            phone.tap(By.res("save"))
+        }
+        unlock()
+        phone.tap("Garden Club")
+        phone.find(By.res("edit"))
+        SystemClock.sleep(3000)
+        assertTrue(block.mkdir() && File(block, "in the way").createNewFile())
+        try {
+            for (name in listOf("no-room-1", "no-room-2")) {
+                change(name)
+                phone.find(By.textContains("on the server, but"))
+                assertFalse("It says saved", phone.sees(By.text("Changes saved"), 1000))
+                phone.tap("OK")
+                phone.find(By.text(name))
+            }
+        } finally {
+            block.deleteRecursively()
+        }
+        change("ada-lovelace")
+        phone.find(By.text("Changes saved"))
+        phone.find(By.text("ada-lovelace"))
     }
 
     @Test fun da_filesAndArchive() {

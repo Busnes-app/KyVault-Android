@@ -1,5 +1,6 @@
 package org.kysecurity.vault.crypto
 
+import java.io.OutputStream
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -12,6 +13,7 @@ import org.bouncycastle.crypto.params.KeyParameter
 /** The AES modes the formats are made of. */
 internal object AES {
     private const val TAG_BYTES = 16
+    private const val PIECE = 64 * 1024
 
     /** PKCS#7 padding. Only [EncString] uses it, after or before the HMAC. */
     fun sealCBC(plain: ByteArray, key: ByteArray, iv: ByteArray): ByteArray =
@@ -19,6 +21,17 @@ internal object AES {
 
     fun openCBC(sealed: ByteArray, key: ByteArray, iv: ByteArray): ByteArray = try {
         cbc(Cipher.DECRYPT_MODE, key, iv).doFinal(sealed)
+    } catch (_: GeneralSecurityException) {
+        throw CryptoError.wrongKey()
+    }
+
+    /** Everything in [sealed] behind [start], in pieces. */
+    fun openCBC(sealed: ByteArray, start: Int, key: ByteArray, iv: ByteArray, to: OutputStream) = try {
+        val cipher = cbc(Cipher.DECRYPT_MODE, key, iv)
+        for (at in start until sealed.size step PIECE) {
+            cipher.update(sealed, at, minOf(PIECE, sealed.size - at))?.let(to::write)
+        }
+        to.write(cipher.doFinal())
     } catch (_: GeneralSecurityException) {
         throw CryptoError.wrongKey()
     }

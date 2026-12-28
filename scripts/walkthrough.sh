@@ -56,6 +56,7 @@ part a_signIn
 if [ -n "$failed" ]; then collect; exit 1; fi
 part b_findAndShow
 part c_addAndChange
+part ca_withoutRoom
 part d_lockAndLook
 printf '%s\r\n' 'folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp' \
   'Coast,1,login,"Lighthouse, north","Two lines

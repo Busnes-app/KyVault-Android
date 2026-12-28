@@ -11,7 +11,7 @@ A password manager for Krotri accounts and for your own Vaultwarden-compatible s
 - Filling in logins in apps and browsers, after a tap and only where they belong; an app has to be added to its login first
 - An unsaved edit survives a lock and the end of the app
 - Passkeys: made, kept and used through Android's own sheet, on Android 14 and later
-- Attached files: saved to a place you choose, and opened from there
+- Attached files of up to 50 MB: saved to a place you choose, without encryption, and opened from there
 - One-time codes and a password generator
 - Import from JSON and CSV files of other password managers and browsers, and export to a JSON file
 - Light and dark

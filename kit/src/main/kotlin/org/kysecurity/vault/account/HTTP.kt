@@ -25,13 +25,15 @@ class HTTPRequest(
     val headers: Map<String, String> = emptyMap(),
     val body: ByteArray? = null,
     val timeoutSeconds: Long = 120,
+    /** The largest answer that is any use, in bytes. */
+    val maxReply: Long = Long.MAX_VALUE,
 ) {
-    fun header(name: String, value: String) = HTTPRequest(method, url, headers + (name to value), body, timeoutSeconds)
+    fun header(name: String, value: String) = HTTPRequest(method, url, headers + (name to value), body, timeoutSeconds, maxReply)
 
     fun body(type: String, body: ByteArray) =
-        HTTPRequest(method, url, headers + ("Content-Type" to type), body, timeoutSeconds)
+        HTTPRequest(method, url, headers + ("Content-Type" to type), body, timeoutSeconds, maxReply)
 
-    fun timeout(seconds: Long) = HTTPRequest(method, url, headers, body, seconds)
+    fun timeout(seconds: Long) = HTTPRequest(method, url, headers, body, seconds, maxReply)
 
     override fun toString() = "HTTPRequest"
 }
@@ -75,11 +77,14 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
 
                 override fun onResponse(call: Call, response: Response) {
                     val reply = try {
-                        response.use { Result.success(HTTPReply(it.code, read(it), it.headers.getInstant("Date"))) }
+                        response.use { Result.success(HTTPReply(it.code, read(it, minOf(maxBody, request.maxReply)), it.headers.getInstant("Date"))) }
                     } catch (error: VaultError) {
                         Result.failure(error)
                     } catch (_: IOException) {
                         Result.failure(VaultError.Unreachable)
+                    } catch (_: OutOfMemoryError) {
+                        // On this thread nobody else would catch it, and the app would end.
+                        Result.failure(TOO_LARGE)
                     }
                     reply.fold({ waiting.resume(it) }, waiting::resumeWithException)
                 }
@@ -88,13 +93,21 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
     }
 
     /** Given up as soon as it is too large, before it can fill the memory. */
-    private fun read(response: Response): ByteArray {
+    private fun read(response: Response, limit: Long): ByteArray {
         val source = response.body.source()
+        val length = response.body.contentLength()
+        if (length > limit) throw TOO_LARGE
+        // A size known beforehand needs no second copy.
+        if (length >= 0) return ByteArray(length.toInt()).also(source::readFully)
         val buffer = Buffer()
         while (source.read(buffer, 64 * 1024) != -1L) {
-            if (buffer.size > maxBody) throw VaultError.Refused("This is too large for the app.")
+            if (buffer.size > limit) throw TOO_LARGE
         }
         return buffer.readByteArray()
+    }
+
+    private companion object {
+        val TOO_LARGE get() = VaultError.Refused("This is too large for the app.")
     }
 
     /** Never sent twice by itself: the first one may have arrived, and a new item would then exist twice. */

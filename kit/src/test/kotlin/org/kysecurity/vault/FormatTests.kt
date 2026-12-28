@@ -1,6 +1,8 @@
 package org.kysecurity.vault
 
+import java.io.ByteArrayOutputStream
 import java.time.Instant
+import java.util.Base64
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -19,6 +21,7 @@ import org.kysecurity.vault.crypto.EncString
 import org.kysecurity.vault.crypto.KDF
 import org.kysecurity.vault.crypto.MasterKey
 import org.kysecurity.vault.crypto.SealedContent
+import org.kysecurity.vault.crypto.SealedFile
 import org.kysecurity.vault.crypto.SealedItem
 import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.crypto.randomBytes
@@ -389,18 +392,31 @@ class FormatTests {
         val vault = Vault.open(Vault.putting(raw.with("attachments", list).data, sync.data), key)
         val now = vault.items.single { it.id == item.id }
         assertEquals(listOf(VaultAttachment("a", "Pass.pdf", 1057), VaultAttachment("b", null, 1057)), now.files)
-        for (size in listOf(0, 1, 16, 5000)) {
+        for (size in listOf(0, 1, 16, 5000, 64 * 1024 - 1, 64 * 1024, 200_000)) {
             val content = randomBytes(size)
             val sealed = sealFile(content, VaultKey.decode(fileKey) as VaultKey.AesHmac)
             assertArrayEquals(content, vault.open(now.files[0], now, sealed))
             refuses(CryptoError.unsupported()) { vault.open(now.files[1], now, sealed) }
             for (place in listOf(1, 20, sealed.size - 1)) {
                 val bad = sealed.copyOf().also { it[place] = (it[place] + 1).toByte() }
-                refuses(CryptoError.wrongKey()) { vault.open(now.files[0], now, bad) }
+                val written = ByteArrayOutputStream()
+                refuses(CryptoError.wrongKey()) { vault.open(now.files[0], now, bad, written) }
+                assertEquals(0, written.size())
             }
             refuses(CryptoError.unsupported()) { vault.open(now.files[0], now, byteArrayOf(9) + sealed) }
             refuses(CryptoError.malformed()) { vault.open(now.files[0], now, sealed.copyOf(40)) }
         }
         refuses(CryptoError.malformed()) { vault.open(now.files[0], now, ByteArray(0)) }
+    }
+
+    /** What the web page of a test server made of a known file. See `attached/README.md`. */
+    @Test fun aFileFromAWebVault() {
+        fun data(name: String) = javaClass.getResourceAsStream("/attached/$name")!!.use { it.readBytes() }
+        val said = JSON.parse(data("entry.json"))
+        val userKey = VaultKey.decode(Base64.getDecoder().decode(said["userKey"]!!.string!!))
+        assertEquals("a.bin", EncString.decrypt(said["fileName"]!!.string!!, userKey).decodeToString())
+        val fileKey = VaultKey.decode(EncString.decrypt(said["key"]!!.string!!, userKey))
+        val opened = ByteArrayOutputStream().also { SealedFile.open(data("a.bin.sealed"), fileKey, it) }.toByteArray()
+        assertArrayEquals(ByteArray(1000) { (it % 251).toByte() }, opened)
     }
 }

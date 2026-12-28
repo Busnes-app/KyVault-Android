@@ -1,6 +1,9 @@
 package org.kysecurity.vault.crypto
 
+import java.io.OutputStream
 import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /** What a decrypted value is, which the newer format writes into the authenticated header. */
 internal enum class SealedContent(val type: String) {
@@ -71,14 +74,20 @@ internal object EncString {
 internal object SealedFile {
     private const val HEAD = 1 + 16 + 32
 
-    fun open(data: ByteArray, key: VaultKey): ByteArray {
+    /** Works on [data] where it lies: a second copy of a large file could be more than a phone has. */
+    fun open(data: ByteArray, key: VaultKey, to: OutputStream) {
         if (data.isEmpty()) throw CryptoError.malformed()
         if (data[0] != 2.toByte() || key !is VaultKey.AesHmac) throw CryptoError.unsupported()
         if (data.size < HEAD) throw CryptoError.malformed()
         val iv = data.copyOfRange(1, 17)
-        val body = data.from(HEAD)
-        if (!MessageDigest.isEqual(hmacSHA256(key.mac, iv + body), data.copyOfRange(17, HEAD))) throw CryptoError.wrongKey()
-        return AES.openCBC(body, key.encryption, iv)
+        val mac = Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(key.mac, "HmacSHA256"))
+            update(iv)
+            update(data, HEAD, data.size - HEAD)
+            doFinal()
+        }
+        if (!MessageDigest.isEqual(mac, data.copyOfRange(17, HEAD))) throw CryptoError.wrongKey()
+        AES.openCBC(data, HEAD, key.encryption, iv, to)
     }
 }
 

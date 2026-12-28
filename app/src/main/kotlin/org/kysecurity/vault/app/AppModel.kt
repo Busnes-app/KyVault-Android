@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -109,6 +110,9 @@ class AppModel(private val context: Context) {
     private var generation = 0
     private var signOuts = 0
     private var syncAgain = false
+
+    /** How the last sync ended, for those who waited for it. */
+    private var isCopied = false
     private var signInJob: Job? = null
 
     /** How many changes the server has taken. What was fetched before one of them is out of date. */
@@ -360,13 +364,17 @@ class AppModel(private val context: Context) {
         if (phase == Phase.OPEN) return draft
         val found = withContext(Dispatchers.IO) { cache.loadDraft(key) }
         if (found != null || !cache.hasDraft) return found
-        return try {
-            val id = withContext(Dispatchers.IO) { cache.keyID() ?: keys.userKeyID() }
-            val old = id?.let { keys.userKey(presence, it, owner) } ?: return null
-            withContext(Dispatchers.IO) { cache.loadDraft(old) }
-        } catch (error: VaultError) {
-            if (error == VaultError.Cancelled) throw error else null
+        val ids = withContext(Dispatchers.IO) { (listOfNotNull(runCatching { cache.keyID() }.getOrNull()) + keys.userKeyIDs()).distinct() }
+        for (id in ids) {
+            try {
+                val old = keys.userKey(presence, id, owner) ?: continue
+                withContext(Dispatchers.IO) { cache.loadDraft(old) }?.let { return it }
+            } catch (error: VaultError) {
+                if (error == VaultError.Cancelled) throw error
+            }
         }
+        problem = "The changes you had not saved could not be opened on this phone."
+        return null
     }
 
     // Signing in and out
@@ -401,6 +409,7 @@ class AppModel(private val context: Context) {
         api.claim(vault.userID, vault.email)
         checkOwner(vault, before)
         if (cannotStart) checkKeptVault(key, api.session)
+        val openKey = this.key
         val kept = keptDraft(key, api.session)
 
         keys.prepare(presence, key, api.session)
@@ -410,13 +419,15 @@ class AppModel(private val context: Context) {
             // What is kept without a sign-in is replaced as carefully as with one.
             val old = this@AppModel.keeper ?: if (cannotStart) SignInStore(keys, cache, isStored = true) else null
             val session = api.session
+            // Locked while the sign-in went on: the newest is what was stored then.
+            val writing = if (phase == Phase.OPEN) draft else if (openKey != null) cache.loadDraft(openKey) else kept
             try {
                 checkOwner(vault, before)
             } catch (error: Exception) {
                 withContext(Dispatchers.IO) { keys.removeUserKey(key.id) }
                 throw error
             }
-            withContext(Dispatchers.IO) { keeper.activate(session, key, content, old) }
+            withContext(Dispatchers.IO) { keeper.activate(session, key, content, old, writing) }
             if (before != signOuts) { keeper.erase(); throw VaultError.Cancelled }
             this@AppModel.api = api
             this@AppModel.keeper = keeper
@@ -424,7 +435,7 @@ class AppModel(private val context: Context) {
             needsSignIn = false
             generation += 1
             isSyncing = false
-            open(vault, key, content, if (phase == Phase.OPEN) draft else cache.loadDraft(key) ?: kept)
+            open(vault, key, content, if (phase == Phase.OPEN) draft else cache.loadDraft(key) ?: writing)
             if (draft != null) { draftNumber += 1; storeDraft() }
             lockUnlessBack()
         }
@@ -495,19 +506,23 @@ class AppModel(private val context: Context) {
         false
     }
 
-    /** [asked]: the person wants to know how it went. With [force] it returns once everything is fetched. */
-    suspend fun sync(asked: Boolean = false, force: Boolean = false) {
+    /**
+     * [asked]: the person wants to know how it went. With [force] it returns once everything is fetched. True when this
+     * phone then holds what the server has, in its copy as well as on screen.
+     */
+    suspend fun sync(asked: Boolean = false, force: Boolean = false): Boolean {
         val key = key
         val api = api
         val keeper = keeper
-        if (phase != Phase.OPEN || key == null || api == null || keeper == null) return
+        if (phase != Phase.OPEN || key == null || api == null || keeper == null) return false
         val mine = generation
         if (isSyncing) {
             syncAgain = syncAgain || force
             while (force && isSyncing && mine == generation) delay(50)
-            return
+            return force && mine == generation && isCopied
         }
         isSyncing = true
+        isCopied = false
         var fetches = force || asked
         try {
             do {
@@ -515,14 +530,14 @@ class AppModel(private val context: Context) {
                 syncAgain = false
                 val seen = changes
                 val isSame = !fetches && api.revision() == revision
-                if (mine != generation) return
+                if (mine != generation) return false
                 if (isSame) { lastSync = Instant.now(); continue }
-                val (vault, content) = fetch(key) ?: return
+                val (vault, content) = fetch(key) ?: return false
                 writing.withLock {
-                    if (mine != generation) return
+                    if (mine != generation) return false
                     if (seen != changes) syncAgain = true else {
                         val isStored = isStored { keeper.save(content, key) }
-                        if (mine != generation) return
+                        if (mine != generation) return false
                         this.vault = vault
                         revision = if (isStored) content.revision else null
                         lastSync = content.date
@@ -530,12 +545,15 @@ class AppModel(private val context: Context) {
                 }
             } while (syncAgain)
             needsSignIn = false
+            // Only a state that was stored has a revision here.
+            isCopied = revision != null
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (mine == generation) failed(error, asked)
         } finally {
             if (mine == generation) isSyncing = false
         }
+        return mine == generation && isCopied
     }
 
     private fun failed(error: Exception, tell: Boolean) {
@@ -558,15 +576,24 @@ class AppModel(private val context: Context) {
 
     // Changes
 
+    enum class Outcome { FAILED, NOT_HERE_YET, DONE }
+
+    /** Says [text] once a change is on the server and on this phone. False when the server does not have it. */
+    fun tell(outcome: Outcome, text: String): Boolean {
+        if (outcome == Outcome.DONE) show(text)
+        return outcome != Outcome.FAILED
+    }
+
     /**
      * Sends a change, then brings this phone's copy up to date. [work] returns how the answer changes the copy, or null
-     * when only a sync can tell. False when it failed, which is then on screen.
+     * when only a sync can tell. What went wrong is then on screen. NOT_HERE_YET: the server has the change, so sending
+     * it again would be wrong, but the copy on this phone does not.
      */
-    private suspend fun change(onConflict: (() -> Unit)? = null, work: suspend (VaultAPI) -> ((ByteArray) -> ByteArray)?): Boolean {
+    private suspend fun change(onConflict: (() -> Unit)? = null, work: suspend (VaultAPI) -> ((ByteArray) -> ByteArray)?): Outcome {
         val api = api
         val key = key
         val keeper = keeper
-        if (api == null || key == null || keeper == null || phase != Phase.OPEN) return false
+        if (api == null || key == null || keeper == null || phase != Phase.OPEN) return Outcome.FAILED
         val mine = generation
         val edit = try {
             work(api)
@@ -578,14 +605,20 @@ class AppModel(private val context: Context) {
                     scope.launch { sync(force = true) }
                 } else failed(error, tell = true)
             }
-            return false
+            return Outcome.FAILED
         }
         changes += 1
         // The server has it. A lock or a closed page is no reason to leave it out of the copy on this phone.
-        withContext(NonCancellable) {
-            if (edit != null && isKept(edit, key, keeper)) scope.launch { sync(force = true) } else sync(force = true)
+        val isHere = withContext(NonCancellable) {
+            if (edit != null && isKept(edit, key, keeper)) {
+                scope.launch { sync(force = true) }
+                true
+            } else sync(force = true)
         }
-        return mine == generation
+        if (mine != generation) return Outcome.FAILED
+        if (isHere) return Outcome.DONE
+        if (problem == null) problem = "Your change is on the server, but not in the copy on this phone yet. The next sync tries again."
+        return Outcome.NOT_HERE_YET
     }
 
     /** Puts a change into the copy. False when only a sync can bring it. */
@@ -604,7 +637,7 @@ class AppModel(private val context: Context) {
     private fun put(answer: ByteArray): (ByteArray) -> ByteArray = { Vault.putting(answer, it) }
 
     /** [base]: the item as it was when the person began to edit it. */
-    suspend fun save(content: ItemContent, base: VaultItem?, folderID: String?, favorite: Boolean, needsCheck: Boolean): Boolean =
+    suspend fun save(content: ItemContent, base: VaultItem?, folderID: String?, favorite: Boolean, needsCheck: Boolean): Outcome =
         change { api ->
             val vault = vault ?: throw VaultError.Cancelled
             val body = withContext(Dispatchers.Default) { vault.saveRequest(content, base, folderID, favorite, needsCheck) }
@@ -612,7 +645,7 @@ class AppModel(private val context: Context) {
         }
 
     /** Saves what [keep] has kept, which is then no longer needed. [onConflict]: somebody else has changed [base] meanwhile. */
-    suspend fun save(new: Draft, base: VaultItem?, onConflict: () -> Unit): Boolean {
+    suspend fun save(new: Draft, base: VaultItem?, onConflict: () -> Unit): Outcome {
         val key = key
         val keeper = keeper
         val mine = generation
@@ -635,22 +668,22 @@ class AppModel(private val context: Context) {
         }
     }
 
-    suspend fun place(item: VaultItem, folderID: String?, favorite: Boolean): Boolean =
+    suspend fun place(item: VaultItem, folderID: String?, favorite: Boolean): Outcome =
         change { put(it.placeItem(item.id, folderID, favorite)) }
 
-    suspend fun archive(item: VaultItem, isArchived: Boolean): Boolean = change { put(it.archiveItem(item.id, isArchived)) }
+    suspend fun archive(item: VaultItem, isArchived: Boolean): Outcome = change { put(it.archiveItem(item.id, isArchived)) }
 
-    suspend fun trash(item: VaultItem): Boolean = change { it.trashItem(item.id); now(item, it) }
-    suspend fun restore(item: VaultItem): Boolean = change { it.restoreItem(item.id); now(item, it) }
-    suspend fun deleteForever(item: VaultItem): Boolean = change { api ->
+    suspend fun trash(item: VaultItem): Outcome = change { it.trashItem(item.id); now(item, it) }
+    suspend fun restore(item: VaultItem): Outcome = change { it.restoreItem(item.id); now(item, it) }
+    suspend fun deleteForever(item: VaultItem): Outcome = change { api ->
         api.deleteItemForever(item.id)
         val edit = { sync: ByteArray -> Vault.removing(item.id, sync) }
         edit
     }
 
-    suspend fun deleteFolder(id: String): Boolean = change { it.deleteFolder(id); null }
+    suspend fun deleteFolder(id: String): Outcome = change { it.deleteFolder(id); null }
 
-    suspend fun saveFolder(name: String, id: String?): Boolean = change { api ->
+    suspend fun saveFolder(name: String, id: String?): Outcome = change { api ->
         api.saveFolder((vault ?: throw VaultError.Cancelled).folderRequest(name), id)
         null
     }
@@ -674,7 +707,7 @@ class AppModel(private val context: Context) {
     suspend fun export(to: Uri) = into(to) { vault ->
         val left = withContext(Dispatchers.IO) {
             val file = VaultFile.of(vault)
-            write(file.write(), to)
+            write(to) { it.write(file.write()) }
             file.left
         }
         if (left == 0) show("Exported") else problem = "Exported. $left items are missing because this phone can't read them."
@@ -687,7 +720,7 @@ class AppModel(private val context: Context) {
         try {
             val sealed = api.attachment(item.id, file.id)
             if (mine != generation) throw locked()
-            withContext(Dispatchers.IO) { write(vault.open(file, item, sealed), to) }
+            withContext(Dispatchers.IO) { write(to) { vault.open(file, item, sealed, it) } }
         } catch (_: OutOfMemoryError) {
             throw VaultError.Refused("This file is too large for this phone.")
         }
@@ -704,8 +737,8 @@ class AppModel(private val context: Context) {
         return isDone
     }
 
-    private fun write(data: ByteArray, to: Uri) = try {
-        context.contentResolver.openOutputStream(to, "wt").use { (it ?: throw IOException()).write(data) }
+    private fun write(to: Uri, work: (OutputStream) -> Unit) = try {
+        context.contentResolver.openOutputStream(to, "wt").use { work(it ?: throw IOException()) }
     } catch (_: IOException) {
         throw VaultError.Refused("The file could not be written. Choose another place for it.")
     }
@@ -766,7 +799,9 @@ class AppModel(private val context: Context) {
         } finally {
             importing = null
         }
-        val result = when (added) { 0 -> "Nothing was added."; 1 -> "1 item was added."; else -> "$added items were added." }
+        val isHere = mine == generation && sync(force = true)
+        val result = when (added) { 0 -> "Nothing was added."; 1 -> "1 item was added."; else -> "$added items were added." } +
+            if (added > 0 && !isHere) " They are on the server, but not in the copy on this phone yet." else ""
         problem = when {
             mine != generation -> "The vault was locked before the import was done. $result Import the file again to add the rest."
             stopped != null -> "${message(stopped)} $result Import the file again to add the rest."
@@ -774,7 +809,6 @@ class AppModel(private val context: Context) {
             added == 0 -> "Everything in this file is already in your vault."
             else -> result
         }
-        if (mine == generation) sync(force = true)
     }
 
     /** At most a little more than [size] bytes. */
