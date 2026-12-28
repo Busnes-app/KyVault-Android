@@ -3,6 +3,7 @@ package org.kysecurity.vault.app
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -89,6 +90,14 @@ class AppModel(private val context: Context) {
     private var visibleScreens = 0
 
     val transport: Transport = HTTPClient()::send
+
+    private var madePasskeys: Passkeys? = null
+    val passkeys: Passkeys @RequiresApi(34) get() = madePasskeys ?: Passkeys(this, context).also { madePasskeys = it }
+
+    /** The person has only now shown that they are there, so the same question again would say nothing new. */
+    val wasJustUnlocked: Boolean get() = unlockedAt?.let { SystemClock.elapsedRealtime() - it < 20_000 } == true
+    private var unlockedAt: Long? = null
+    private var starting: Job? = null
     val phone: PhoneInfo get() = PhoneInfo(preferences.deviceID, Build.MODEL)
 
     init { start() }
@@ -99,7 +108,7 @@ class AppModel(private val context: Context) {
     fun start() {
         if (phase != Phase.STARTING) return
         cannotStart = false
-        scope.launch {
+        starting = scope.launch {
             try {
                 val session = withContext(Dispatchers.IO) {
                     // Without a session, what is left is from a sign-in or sign-out that the app did not live to finish.
@@ -117,6 +126,9 @@ class AppModel(private val context: Context) {
             }
         }
     }
+
+    /** Returns once it is known who is signed in. */
+    suspend fun started() { starting?.join() }
 
     suspend fun unlock() {
         val account = account
@@ -136,6 +148,7 @@ class AppModel(private val context: Context) {
                 cache.load(key)?.let { content -> runCatching { Vault.open(content.sync, key.key) to content }.getOrNull() }
             }
             if (mine != generation) return
+            unlockedAt = SystemClock.elapsedRealtime()
             if (stored != null) {
                 open(stored.first, key, stored.second)
                 scope.launch { sync() }
@@ -173,6 +186,7 @@ class AppModel(private val context: Context) {
     }
 
     private fun forget() {
+        unlockedAt = null
         vault = null
         key = null
         revision = null

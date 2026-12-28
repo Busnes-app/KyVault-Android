@@ -122,6 +122,16 @@ fun EditScreen(model: AppModel, navigator: Navigator, page: Route.Edit) {
                 ActionLine("Add website", Icons.Rounded.Add) { edit { copy(uris = uris + LoginURI()) } }
             }
         }
+        if (content.passkeys.isNotEmpty()) item {
+            Group("Passkeys", "The site keeps its half. Remove the passkey there too.") {
+                content.passkeys.forEachIndexed { index, passkey ->
+                    Line {
+                        Text(passkey.userName.ifBlank { passkey.site }, Modifier.weight(1f))
+                        RemoveButton("Remove passkey") { edit { copy(passkeys = passkeys.without(index)) } }
+                    }
+                }
+            }
+        }
         item {
             Group {
                 InputLine(

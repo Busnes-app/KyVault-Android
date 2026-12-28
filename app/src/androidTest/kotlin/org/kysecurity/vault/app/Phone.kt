@@ -86,7 +86,7 @@ class Phone : TestWatcher() {
 
     fun pinIfAsked() { if (sees(question, 5000)) pin() }
 
-    private val question = By.pkg("com.android.systemui").clazz("android.widget.EditText")
+    val question = By.pkg("com.android.systemui").clazz("android.widget.EditText")
 
     companion object {
         const val WAIT = 20_000L

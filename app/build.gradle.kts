@@ -11,6 +11,7 @@ val allowedExportedComponents = setOf(
     "org.kysecurity.vault.app.MainActivity",
     "org.kysecurity.vault.app.CallbackActivity", // the verified web address a Krotri sign-in ends at
     "org.kysecurity.vault.app.FillService", // only the system may bind it: BIND_AUTOFILL_SERVICE
+    "org.kysecurity.vault.app.PasskeyService", // only the system may bind it: BIND_CREDENTIAL_PROVIDER_SERVICE
     // By a library; callers need the platform's DUMP permission.
     "androidx.profileinstaller.ProfileInstallReceiver",
 )
@@ -73,6 +74,8 @@ android {
         ignoreTestSources = true
         // Versions are raised together with their checksums, not whenever a new one appears.
         disable += listOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+        // Asks for a library of Google's that apps need to look for passkeys on Android 13. This one only answers, from 14 on.
+        disable += "CredentialDependency"
         fatal += listOf("ExportedService", "ExportedReceiver", "ExportedContentProvider", "AllowBackup", "UnsafeIntentLaunch")
     }
 
@@ -88,6 +91,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.credentials)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

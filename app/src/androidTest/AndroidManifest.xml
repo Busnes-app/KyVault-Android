@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Another app, as far as the vault is concerned, with a sign-in form of its own and one on a web page. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Browsers say with it where their page is from. -->
+    <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
+
     <application android:label="Test Form App">
         <activity
             android:name="org.kysecurity.vault.forms.AppForm"
@@ -11,6 +14,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="org.kysecurity.vault.forms.PasskeyForm"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
         <activity
             android:name="org.kysecurity.vault.forms.PageForm"
             android:exported="true"

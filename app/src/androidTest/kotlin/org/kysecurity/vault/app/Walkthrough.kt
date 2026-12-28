@@ -1,9 +1,12 @@
 package org.kysecurity.vault.app
 
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Until
 import java.nio.ByteBuffer
+import java.util.regex.Pattern
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -182,6 +185,43 @@ class Walkthrough {
         }
     }
 
+    @Test fun fa_passkeys() {
+        for (setting in listOf("credential_service", "credential_service_primary")) {
+            phone.shell("settings put secure $setting ${phone.context.packageName}/org.kysecurity.vault.app.PasskeyService")
+        }
+        phone.device.waitForIdle()
+        openForm("PasskeyForm", "https://form.example.test")
+        phone.find(By.text("Make a passkey")).click()
+        android("passkey-android-make")
+        phone.pin()
+        phone.find(By.text("Save a passkey"))
+        phone.find(By.text("Web Form"))
+        phone.picture("passkey-save")
+        phone.find(By.text("Web Form")).click()
+        phone.pinIfAsked()
+        phone.find(By.text("Passkey made"))
+
+        phone.find(By.text("Use a passkey")).click()
+        android("passkey-android-use")
+        phone.pinIfAsked()
+        phone.find(By.text("Signed in as person"))
+        phone.picture("passkey-signed-in")
+
+        // For a page of another site there is nothing.
+        openForm("PasskeyForm", "https://form.example.test.other.example")
+        phone.find(By.text("Use a passkey")).click()
+        phone.find(By.textStartsWith("Not signed in"))
+    }
+
+    /** Android's own sheet, with one thing to choose from. */
+    private fun android(picture: String) {
+        phone.find(By.pkg("com.android.credentialmanager").depth(0))
+        val yes = By.pkg("com.android.credentialmanager").text(Pattern.compile("Continue|Create|Sign in|Save"))
+        assertTrue("No button on Android's sheet", phone.sees(yes))
+        phone.picture(picture)
+        phone.find(yes).click()
+    }
+
     /** Android forgets the choice whenever the app is stopped by force, as before each part. */
     private fun useForFilling() {
         phone.shell("settings put secure autofill_service ${phone.context.packageName}/org.kysecurity.vault.app.FillService")
@@ -189,7 +229,12 @@ class Walkthrough {
     }
 
     private fun openForm(name: String, address: String? = null) {
-        phone.shell("am start -W --activity-clear-task --activity-new-task -n ${phone.context.packageName}.test/org.kysecurity.vault.forms.$name" + address?.let { " --es address $it" }.orEmpty())
+        // A new task, emptied first.
+        val said = phone.shell(
+            "am start -W -f 0x10008000 -n ${phone.context.packageName}.test/org.kysecurity.vault.forms.$name" +
+                address?.let { " --es address $it" }.orEmpty(),
+        )
+        assertTrue("The form did not start: $said", "Status: ok" in said)
         phone.find(By.text("Nobody is signed in"))
     }
 
@@ -245,14 +290,28 @@ class Walkthrough {
     @Test fun j_secondStep() {
         phone.launch()
         phone.tap(By.res("own-server"))
-        fillIn(server, "second@example.test", PASSWORD)
-        phone.find(By.text("Second step"))
+        untilServed(By.text("Second step")) { fillIn(server, "second@example.test", PASSWORD) }
         phone.picture("second-step")
-        phone.type("code", OneTimeCode.parse(arguments.getString("codes")!!)!!.code())
-        phone.tap(By.res("submit"))
+        untilServed(phone.question) {
+            phone.type("code", OneTimeCode.parse(arguments.getString("codes")!!)!!.code())
+            phone.tap(By.res("submit"))
+        }
         phone.pin()
         phone.find(By.text("Only Item"))
         assertFalse("An item of the other account", phone.sees(By.text("Fern Mail"), 1000))
+    }
+
+    /** The server takes only so many sign-ins a minute, and the parts before have used them. The app says so, and it can be tried again. */
+    private fun untilServed(next: BySelector, submit: () -> Unit) {
+        val busy = By.textStartsWith("The server is busy")
+        repeat(6) {
+            submit()
+            phone.device.wait({ it.hasObject(next) || it.hasObject(busy) }, Phone.WAIT)
+            if (!phone.device.hasObject(busy)) return phone.find(next).let {}
+            phone.tap("OK")
+            SystemClock.sleep(15_000)
+        }
+        throw AssertionError("The server stayed busy")
     }
 
     private fun endSignIns() = runBlocking {

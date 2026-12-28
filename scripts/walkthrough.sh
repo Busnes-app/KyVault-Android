@@ -59,6 +59,7 @@ part c_addAndChange
 part d_lockAndLook
 part e_fillInAnApp
 part f_fillInABrowser
+part fa_passkeys
 adb shell cmd connectivity airplane-mode enable < /dev/null
 part g_offline
 adb shell cmd connectivity airplane-mode disable < /dev/null
@@ -68,8 +69,8 @@ part i_signOut
 part j_secondStep
 collect
 
-# Nothing of the vault may be in the log of the phone.
-if grep -nE 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|only-Secret-1|correct horse battery' "$out/logcat.txt"; then
+# Nothing of the vault may be in the log of the phone. The test tool itself writes down what it types and looks for.
+if grep -vE ' D/(UiDevice|UiObject2)\( *[0-9]+\): ' "$out/logcat.txt" | grep -E 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|only-Secret-1|correct horse battery'; then
   echo "Contents of the vault are in the log." >&2
   exit 1
 fi

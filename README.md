@@ -9,10 +9,11 @@ A password manager for Krotri accounts and for your own Vaultwarden-compatible s
 - The whole vault offline, encrypted on the phone
 - Logins, cards, identities, bank accounts and notes, with search, folders, favourites and trash
 - Filling in logins in apps and browsers, after a tap and only where they belong
+- Passkeys: made, kept and used through Android's own sheet, on Android 14 and later
 - One-time codes and a password generator
 - Light and dark
 
-Still missing: passkeys, opening attachments, import and export.
+Still missing: opening attachments, import and export.
 
 Sign-in with a Krotri account has not been tried against a live server. Nothing has been tried on a real phone.
 

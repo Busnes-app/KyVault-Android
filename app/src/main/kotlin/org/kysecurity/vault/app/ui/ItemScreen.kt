@@ -193,7 +193,10 @@ private fun LazyListScope.details(
         }
     }
     if (content.hasPasskey) item {
-        Group { Line { Text("Has a passkey", Modifier.weight(1f)) } }
+        Group {
+            for (passkey in content.passkeys) FactLine("Passkey", passkey.userName.ifBlank { passkey.site })
+            if (content.passkeys.isEmpty()) Line { Text("Has a passkey", Modifier.weight(1f)) }
+        }
     }
     if (content.uris.isNotEmpty()) item {
         Group("Websites") { for (uri in content.uris) WebsiteLine(model, uri.uri) }

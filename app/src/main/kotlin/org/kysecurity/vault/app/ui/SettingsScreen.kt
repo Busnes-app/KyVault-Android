@@ -1,10 +1,14 @@
 package org.kysecurity.vault.app.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
+import android.credentials.CredentialManager
+import android.os.Build
 import android.provider.Settings
 import android.text.format.DateUtils
 import android.view.autofill.AutofillManager
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +29,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
@@ -65,6 +70,7 @@ import kotlinx.coroutines.withContext
 import org.kysecurity.vault.app.AppModel
 import org.kysecurity.vault.app.BuildConfig
 import org.kysecurity.vault.app.OtherApps
+import org.kysecurity.vault.app.PasskeyService
 import org.kysecurity.vault.app.Preferences
 import org.kysecurity.vault.app.R
 import org.kysecurity.vault.model.VaultFolder
@@ -92,6 +98,7 @@ fun SettingsScreen(model: AppModel, navigator: Navigator) {
             }
         }
         item { AutoFill(model) }
+        if (Build.VERSION.SDK_INT >= 34) item { PasskeySwitch(model) }
         item {
             Group {
                 ActionLine("Appearance", Icons.Rounded.Palette, trailing = opens) { navigator.open(Route.Appearance) }
@@ -147,6 +154,32 @@ private fun AutoFill(model: AppModel) {
             model.apps.forgetApproved()
             hasApproved = false
             model.show("You will be asked again")
+        }
+    }
+}
+
+/** `Settings.ACTION_CREDENTIAL_PROVIDER`, which Android 14 already answers but only later versions name. */
+private const val CREDENTIAL_PROVIDER = "android.settings.CREDENTIAL_PROVIDER"
+
+@RequiresApi(34)
+@Composable
+private fun PasskeySwitch(model: AppModel) {
+    val context = LocalContext.current
+    val manager = remember { context.getSystemService(CredentialManager::class.java) } ?: return
+    val service = remember { ComponentName(context, PasskeyService::class.java) }
+    var isOn by remember { mutableStateOf(manager.isEnabledCredentialProviderService(service)) }
+    LifecycleResumeEffect(Unit) {
+        isOn = manager.isEnabledCredentialProviderService(service)
+        onPauseOrDispose {}
+    }
+    Group("Passkeys", if (isOn) null else "Sites and apps then offer to keep their passkeys in your vault.") {
+        if (isOn) FactLine("In apps and browsers", "On")
+        else ActionLine("Turn on", Icons.Rounded.Key) {
+            try {
+                context.startActivity(Intent(CREDENTIAL_PROVIDER, "package:${context.packageName}".toUri()))
+            } catch (_: ActivityNotFoundException) {
+                model.problem = "This phone does not open that setting from here. Look for “Passwords, passkeys and accounts” in its settings."
+            }
         }
     }
 }

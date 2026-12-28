@@ -33,6 +33,7 @@ import org.kysecurity.vault.crypto.MasterKey
 import org.kysecurity.vault.crypto.SealedContent
 import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.crypto.base64
+import org.kysecurity.vault.crypto.base64URL
 import org.kysecurity.vault.crypto.derive
 import org.kysecurity.vault.crypto.randomBytes
 import org.kysecurity.vault.crypto.utf8
@@ -41,7 +42,10 @@ import org.kysecurity.vault.model.ItemContent
 import org.kysecurity.vault.model.ItemKind
 import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.LoginURI
+import org.kysecurity.vault.model.Passkey
 import org.kysecurity.vault.model.Vault
+import org.kysecurity.vault.model.adding
+import org.kysecurity.vault.model.passkeys
 import org.kysecurity.vault.tools.OneTimeCode
 
 /**
@@ -173,6 +177,23 @@ class ServerTests {
         val now = person.vault().items.single { it.id == made.id }
         assertEquals("second", now.content!!.password)
         assertEquals(listOf("first"), now.content.history.map { it.password })
+
+        // A passkey stays as it was made, also after somebody edits the login.
+        val passkey = Passkey(
+            UUID.randomUUID().toString(), byteArrayOf(1, 2, 3, 4).base64URL, "mail.example.test", "Fern Mail", "cGVyc29u", "ada", "Ada",
+            created = "2026-12-28T10:00:00.000Z",
+        )
+        suspend fun change(edit: ItemContent.() -> ItemContent) {
+            val vault = person.vault()
+            val item = vault.items.single { it.id == made.id }
+            person.api.saveItem(vault.saveRequest(item.content!!.edit(), item, item.folderID, item.isFavorite, item.needsCheck), item.id)
+        }
+        change { adding(passkey) }
+        change { with("username", "ada.l") }
+        person.vault().items.single { it.id == made.id }.let {
+            assertEquals("ada.l", it.content!!.username)
+            assertEquals(listOf(passkey), it.passkeys("mail.example.test").map { kept -> kept.copy(source = null) })
+        }
 
         person.api.saveFolder(person.vault().folderRequest("Travel"), null)
         val folder = person.vault().folders.single()
