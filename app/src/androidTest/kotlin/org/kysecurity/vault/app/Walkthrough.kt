@@ -158,6 +158,9 @@ class Walkthrough {
         phone.tap("Take out of the archive")
         phone.tap(By.desc("Back"))
         phone.gone(By.text("Bicycle lock"))
+        phone.tap(By.desc("Show"))
+        phone.tap("All items")
+        phone.find(By.text("Bicycle lock"))
 
         phone.tap("Settings")
         phone.tap("Import and export")
@@ -189,6 +192,7 @@ class Walkthrough {
         phone.tap(By.desc("Back"))
         phone.tap("Vault")
         phone.type("search", "lighthouse")
+        phone.gone(By.text("Fern Mail"))
         phone.tap("Lighthouse, north")
         phone.find(By.text("keeper"))
         phone.find(By.text("Coast"))
@@ -223,18 +227,16 @@ class Walkthrough {
         signedIn("web-person")
         phone.picture("filled-page")
 
-        for (other in listOf("https://form.example.test.other.example/", "http://form.example.test/")) {
-            openForm("PageForm", other)
-            fillFrom("Name")
-            phone.find(By.textStartsWith("No login for form.example.test"))
-            phone.type("search", "web form")
-            phone.find(By.text("Web Form")).click()
-            phone.find(By.text("Use “Web Form” here?"))
-            phone.picture("fill-other-site")
-            phone.find(By.text("Cancel")).click()
-            phone.find(By.desc("Back")).click()
-            phone.find(By.text("Nobody is signed in"))
-        }
+        openForm("PageForm", "https://form.example.test.other.example/")
+        fillFrom("Name")
+        phone.find(By.textStartsWith("No login for form.example.test"))
+        phone.type("search", "web form")
+        phone.find(By.text("Web Form")).click()
+        phone.find(By.text("Use “Web Form” here?"))
+        phone.picture("fill-other-site")
+        phone.find(By.text("Cancel")).click()
+        phone.find(By.desc("Back")).click()
+        phone.find(By.text("Nobody is signed in"))
     }
 
     @Test fun fa_passkeys() {

@@ -17,7 +17,7 @@ public class PageForm extends Activity {
     private static final String PAGE = "<!doctype html><title>Nobody is signed in</title>"
         + "<meta name=viewport content='width=device-width'><style>input,button{display:block;font-size:20px;margin:16px 0}</style>"
         + "<form onsubmit=\"document.title=p.value=='web-Secret-1'?'Signed in as '+u.value:'Wrong password';return false\">"
-        + "<input id=u name=email type=email autocomplete=username placeholder=Name>"
+        + "<input id=u name=email type=text autocomplete=username placeholder=Name>"
         + "<input id=p name=password type=password autocomplete=current-password placeholder=Password>"
         + "<button>Sign in</button></form>";
 

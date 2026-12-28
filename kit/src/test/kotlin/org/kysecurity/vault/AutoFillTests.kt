@@ -24,6 +24,10 @@ class AutoFillTests {
         // Android's own words, and no words at all.
         assertEquals(listOf(USERNAME, PASSWORD), roles(FormField(listOf("emailAddress")), FormField(listOf("password"))))
         assertEquals(listOf(USERNAME, PASSWORD), roles(FormField(names = listOf("field_1")), FormField(hidesText = true)))
+        // What Android adds by itself to every field that hides its text.
+        fun hidden(name: String) = FormField(listOf("passwordAuto"), names = listOf(name), hidesText = true)
+        assertEquals(listOf(USERNAME, PASSWORD), roles(FormField(names = listOf("Email or user name")), hidden("Password")))
+        assertEquals(listOf(null, null), roles(hidden("cvv"), hidden("new_password")))
         assertEquals(listOf(null, USERNAME, PASSWORD), roles(web("search", "q"), web("text", "x17"), web("password", "x18")))
         // The name on one page, the password on the next.
         assertEquals(listOf(USERNAME), roles(web("text", "user_name")))

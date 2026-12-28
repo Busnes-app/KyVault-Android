@@ -60,7 +60,8 @@ object FormFields {
 
     private val CAMEL = Regex("(\\p{Ll})(\\p{Lu})")
     private val SEPARATORS = Regex("[^\\p{L}\\p{Nd}]+")
-    private val SAYS_NOTHING = setOf("", "on", "off", "webauthn")
+    /** Android itself adds `passwordAuto` to every field that hides its text, which [FormField.hidesText] says already. */
+    private val SAYS_NOTHING = setOf("", "on", "off", "webauthn", "passwordauto")
     private val HINTS = mapOf(
         "username" to Role.USERNAME, "email" to Role.USERNAME, "emailaddress" to Role.USERNAME,
         "password" to Role.PASSWORD, "current-password" to Role.PASSWORD,
