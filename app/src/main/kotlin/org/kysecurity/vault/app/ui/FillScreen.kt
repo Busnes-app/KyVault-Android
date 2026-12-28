@@ -91,7 +91,7 @@ fun FillScreen(model: AppModel, form: FillForm, site: FillTarget.Site?, onClose:
         if (matching.isEmpty()) item(key = "none") {
             Empty(
                 "No login for $place", Icons.Rounded.Key,
-                if (site != null) "If you have one, open Krotri Vault, edit it and add ${site.uri} to its websites."
+                if (site != null) "Look at the address first: if you expected your login here, this may be an imitation of the real site. Only if you are sure, open Krotri Vault, edit the login and add ${site.uri} to its websites."
                 else "If you have one, open Krotri Vault, edit it and choose “Add app”. An app gets a login only after that, because any app can use the name of another one.",
             )
         }

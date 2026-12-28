@@ -235,7 +235,7 @@ private fun SignOutButton(model: AppModel) {
 
 @Composable
 fun SignOutQuestion(model: AppModel, onClose: () -> Unit) = Question(
-    "Sign out?", "This erases the vault from this phone. Everything stays on the server.", "Sign out", onClose, model::signOut,
+    "Sign out?", "This erases the vault from this phone. Everything stays on the server.", "Sign out", onClose, onYes = model::signOut,
 )
 
 private enum class Tab(val title: String) { VAULT("Vault"), GENERATOR("Generator"), SETTINGS("Settings") }

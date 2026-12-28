@@ -294,7 +294,7 @@ private fun Files(model: AppModel, item: VaultItem) {
         }
     }
     saved?.let { place ->
-        Question("File saved", "It is no longer encrypted there. Delete it when you don't need it any more.", "Open", { saved = null }) {
+        Question("File saved", "It is no longer encrypted there. Delete it when you don't need it any more.", "Open", { saved = null }, "Done") {
             val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(wanted?.name.orEmpty().substringAfterLast('.', "").lowercase())
             try {
                 context.startActivity(

@@ -266,12 +266,14 @@ fun ProblemDialog(text: String?, onClose: () -> Unit) {
 
 /** Asks before something that can't simply be undone. */
 @Composable
-fun Question(title: String, text: String?, action: String, onClose: () -> Unit, onYes: () -> Unit) = AlertDialog(
+fun Question(
+    title: String, text: String?, action: String, onClose: () -> Unit, dismiss: String = "Cancel", onYes: () -> Unit,
+) = AlertDialog(
     onDismissRequest = onClose, title = { Text(title) }, text = text?.let { { Text(it) } },
     confirmButton = {
         TextButton({ onClose(); onYes() }) { Text(action, color = LocalPalette.current.danger) }
     },
-    dismissButton = { TextButton(onClose) { Text("Cancel") } },
+    dismissButton = { TextButton(onClose) { Text(dismiss) } },
 )
 
 @Composable

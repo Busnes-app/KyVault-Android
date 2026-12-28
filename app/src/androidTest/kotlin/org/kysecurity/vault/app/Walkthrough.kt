@@ -79,7 +79,7 @@ class Walkthrough {
         saveInFiles()
         phone.find(By.text("File saved"))
         phone.picture("file")
-        phone.find(By.text("Cancel")).click()
+        phone.find(By.text("Done")).click()
         assertEquals("Coach 7, seat 52", phone.shell("cat /sdcard/Download/Season-ticket.txt"))
         phone.tap(By.desc("Back"))
         phone.tap(By.desc("Clear the search"))
@@ -107,6 +107,7 @@ class Walkthrough {
         phone.tap(By.res("use"))
         phone.type("website", "garden.example.test")
         phone.tap(By.res("save"))
+        phone.find(By.res("search"))
         phone.tap("Garden Club")
         phone.tap(By.desc("Show"))
         assertEquals(password, phone.find(By.text(password)).text)
@@ -396,7 +397,7 @@ class Walkthrough {
             preferences.lockAfter = usual
         }
         phone.tap(By.res("save"))
-        phone.gone(By.res("save"))
+        phone.find(By.res("edit"))
         phone.find(By.text("nobody"))
     }
 
