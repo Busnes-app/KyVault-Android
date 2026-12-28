@@ -12,6 +12,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.File
+import java.util.regex.Pattern
 import org.junit.Assert.assertTrue
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
@@ -75,6 +76,17 @@ class Phone : TestWatcher() {
     fun tap(what: BySelector) = steady { reach(what).click() }
     fun tap(text: String) = tap(By.text(text))
     fun type(tag: String, text: String) = steady { reach(By.res(tag)).text = text }
+
+    /** TalkBack can only name what has words: every button, line and field on screen must have some. */
+    fun everythingHasWords() = steady {
+        device.waitForIdle()
+        val words = Pattern.compile(".*\\S.*", Pattern.DOTALL)
+        val silent = device.findObjects(By.pkg(context.packageName).clickable(true)).filterNot {
+            !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank() || !it.hint.isNullOrBlank() ||
+                it.hasObject(By.text(words)) || it.hasObject(By.desc(words))
+        }
+        assertTrue("Without words: ${silent.map { "${it.className} ${it.visibleBounds}" }}", silent.isEmpty())
+    }
 
     /** Answers the phone's own question for the PIN. */
     fun pin() {

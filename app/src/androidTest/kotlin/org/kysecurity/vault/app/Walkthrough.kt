@@ -143,6 +143,37 @@ class Walkthrough {
         phone.tap("Light")
     }
 
+    /** With the largest text Android offers. */
+    @Test fun db_largeText() {
+        phone.shell("settings put system font_scale 2.0")
+        try {
+            fun look(name: String) { phone.picture("large-$name"); phone.everythingHasWords() }
+            unlock()
+            look("list")
+            phone.tap("Fern Mail")
+            phone.find(By.descStartsWith("Verification code "))
+            look("item")
+            phone.reach(By.text("Created"))
+            look("item-end")
+            phone.tap(By.res("edit"))
+            look("edit")
+            phone.tap(By.desc("Back"))
+            phone.tap(By.desc("Back"))
+            phone.tap("Generator")
+            look("generator")
+            phone.tap("Settings")
+            look("settings")
+            phone.tap("Import and export")
+            look("files")
+            phone.tap(By.desc("Back"))
+            phone.reach(By.text("Lock now")).click()
+            phone.find(By.text("Vault is locked"))
+            look("locked")
+        } finally {
+            phone.shell("settings put system font_scale 1.0")
+        }
+    }
+
     @Test fun da_filesAndArchive() {
         unlock()
         phone.tap("Bicycle lock")

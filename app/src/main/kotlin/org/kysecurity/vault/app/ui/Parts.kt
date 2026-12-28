@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -180,21 +181,28 @@ fun SwitchLine(title: String, isOn: Boolean, onChange: (Boolean) -> Unit) =
     }
 
 @Composable
-fun FactLine(title: String, value: String) = Line {
-    Text(title, Modifier.weight(1f), LocalPalette.current.secondary)
-    Text(value, textAlign = TextAlign.End)
+fun FactLine(title: String, value: String) = Line(Modifier.semantics(mergeDescendants = true) {}) {
+    Apart {
+        Text(title, Modifier.padding(end = 14.dp), LocalPalette.current.secondary)
+        Text(value)
+    }
 }
+
+/** Two texts at the two ends of a line, or below each other where they don't fit, as with large text. */
+@Composable
+private fun RowScope.Apart(content: @Composable () -> Unit) = FlowRow(
+    Modifier.weight(1f), Arrangement.SpaceBetween, Arrangement.spacedBy(2.dp),
+) { content() }
 
 /** A line that shows a choice and offers the others in a dialog. */
 @Composable
 fun <T> ChoiceLine(title: String, value: T, choices: List<Pair<T, String>>, onChange: (T) -> Unit) {
     var isOpen by remember { mutableStateOf(false) }
     Line(onClick = { isOpen = true }) {
-        Text(title, Modifier.weight(1f))
-        Text(
-            choices.firstOrNull { it.first == value }?.second.orEmpty(), Modifier.weight(1f), LocalPalette.current.secondary,
-            textAlign = TextAlign.End,
-        )
+        Apart {
+            Text(title, Modifier.padding(end = 14.dp))
+            Text(choices.firstOrNull { it.first == value }?.second.orEmpty(), color = LocalPalette.current.secondary)
+        }
     }
     if (isOpen) ChoiceDialog(title, value, choices, { isOpen = false }, onChange)
 }
