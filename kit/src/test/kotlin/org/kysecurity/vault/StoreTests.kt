@@ -19,8 +19,10 @@ import org.kysecurity.vault.account.PhoneSecrets
 import org.kysecurity.vault.account.Session
 import org.kysecurity.vault.account.SignInStore
 import org.kysecurity.vault.account.StoredKey
+import org.kysecurity.vault.account.Stretching
 import org.kysecurity.vault.account.VaultCache
 import org.kysecurity.vault.account.VaultError
+import org.kysecurity.vault.crypto.KDF
 import org.kysecurity.vault.crypto.VaultKey
 import org.kysecurity.vault.crypto.utf8
 import org.kysecurity.vault.model.CustomField
@@ -169,6 +171,8 @@ class StoreTests {
         nothingIsLeft()
     }
 
+    private val drafts: Int get() = directory.list()!!.count { it.startsWith("draft") }
+
     /** After a change of the user key only the old one opens the draft on this phone. */
     @Test fun aDraftMovesToANewUserKey() {
         val first = key()
@@ -181,14 +185,16 @@ class StoreTests {
             assertEquals("one", opened)
             assertEquals(draft, cache.loadDraft(first))
             assertEquals(draft, cache.loadDraft(second))
+            assertEquals(setOf(first.id, second.id), secrets.keys.keys.toSet())
         }
         secrets.beforeRemoving = { assertEquals(draft, VaultCache(directory).loadDraft(second)) }
-        val new = store().also { it.activate(session(token = "two"), second, content("two"), old, draft) }
+        val new = store().also { it.activate(session(token = "two"), second, content("two"), old, draft to first) }
         assertEquals("two", opened)
         assertEquals(setOf(second.id), secrets.keys.keys.toSet())
-        assertEquals(setOf("vault.sealed", "draft.sealed"), directory.list()!!.toSet())
+        assertNull(cache.loadDraft(first))
+        assertEquals(1, drafts)
         new.save(null as Draft?, second)
-        assertFalse(cache.hasDraft)
+        assertEquals(0, drafts)
     }
 
     @ParameterizedTest @ValueSource(strings = ["draft", "session", "copy"])
@@ -197,34 +203,49 @@ class StoreTests {
         val second = key()
         val old = signedIn(first)
         val draft = Draft(null, null, written, null, favorite = false, needsCheck = false)
+        // Where the draft for the new key will lie.
+        cache.saveDraft(draft, second)
+        val next = directory.list()!!.single { it.startsWith("draft") } + ".next"
+        cache.saveDraft(null, second)
         old.save(draft, first)
         if (failing == "session") secrets.refusesSession = true
-        else File(directory, if (failing == "draft") "draft.moving.next" else "vault.sealed.next").let { it.mkdir(); File(it, "in the way").createNewFile() }
-        refuses(VaultError.Storage) { store().activate(session(token = "two"), second, content("two"), old, draft) }
+        else File(directory, if (failing == "draft") next else "vault.sealed.next").let { it.mkdir(); File(it, "in the way").createNewFile() }
+        refuses(VaultError.Storage) { store().activate(session(token = "two"), second, content("two"), old, draft to first) }
         assertEquals("one", opened)
         assertEquals(setOf(first.id), secrets.keys.keys.toSet())
         assertEquals(draft, cache.loadDraft(first))
         assertNull(cache.loadDraft(second))
     }
 
-    /** The app may end between any two steps of a move. */
-    @Test fun aMoveIsFinishedLater() {
+    /** The app may have ended in the middle of a move, and the person written on with the old key. */
+    @Test fun theNewestDraftIsKnown() {
         val first = key()
         val second = key()
-        val old = signedIn(first)
         fun draft(name: String) = Draft(null, null, written.copy(name = name), null, favorite = false, needsCheck = false)
-        old.save(draft("one"), first)
-        cache.moveDraft(draft("two"), second)
-        assertEquals(draft("one"), cache.loadDraft(first))
-        assertEquals(draft("two"), cache.loadDraft(second))
-        // What is written from then on takes the place of both.
-        cache.saveDraft(draft("three"), second)
-        assertEquals(draft("three"), VaultCache(directory).loadDraft(second))
-        assertEquals(setOf("vault.sealed", "draft.sealed"), directory.list()!!.toSet())
+        assertFalse(cache.hasNewerDraft(first))
+        assertFalse(cache.hasOtherDrafts(first))
+        cache.saveDraft(draft("two"), second)
+        assertTrue(cache.hasNewerDraft(first))
+        assertFalse(cache.hasNewerDraft(second))
+        cache.saveDraft(draft("one"), first)
+        val files = directory.listFiles()!!
+        val own = files.single { isFor(it, first) }
+        files.forEach { it.setLastModified(if (it == own) 2_000_000 else 1_000_000) }
+        assertTrue(cache.isNewerDraft(first, second))
+        assertFalse(cache.isNewerDraft(second, first))
+        assertFalse(cache.hasNewerDraft(first))
+        assertTrue(cache.hasNewerDraft(second))
+        assertTrue(cache.hasOtherDrafts(first))
     }
 
-    /** A draft that nothing could open yet may still be opened later, so its key stays until it is replaced. */
-    @Test fun anUnreadDraftKeepsItsKey() {
+    private fun isFor(file: File, key: StoredKey): Boolean {
+        val away = File(file.path + ".away")
+        file.renameTo(away)
+        return (cache.loadDraft(key) == null).also { away.renameTo(file) }
+    }
+
+    /** A draft that nothing could open yet may still be opened later. Nothing written meanwhile takes its place. */
+    @Test fun anUnreadDraftStaysWithItsKey() {
         val first = key()
         val second = key()
         val old = signedIn(first)
@@ -233,12 +254,50 @@ class StoreTests {
         val new = store().also { it.activate(session(token = "two"), second, content("two"), old) }
         assertEquals("two", opened)
         assertEquals(setOf(first.id, second.id), secrets.keys.keys.toSet())
+        // Another edit is begun and saved, and one more begun and carried along.
+        val other = draft.copy(content = written.copy(name = "Other"))
+        new.save(other, second)
+        assertEquals(draft to other, cache.loadDraft(first) to cache.loadDraft(second))
+        new.save(null as Draft?, second)
+        new.save(other, second)
+        val third = key()
+        val next = store().also { it.activate(session(token = "three"), third, content("three"), new, other to second) }
+        assertEquals(other, cache.loadDraft(third))
+        assertNull(cache.loadDraft(second))
         assertEquals(draft, cache.loadDraft(first))
-        // The next sign-in finds it with the key that stayed.
-        val third = StoredKey(second.key)
-        store().activate(session(token = "three"), third, content("three"), new, draft)
-        assertEquals(setOf(third.id), secrets.keys.keys.toSet())
-        assertEquals(draft, cache.loadDraft(third))
+        assertTrue(secrets.keys.containsKey(first.id))
+        next.save(null as Draft?, third)
+        // The next sign-in finds the first with the key that stayed.
+        val fourth = StoredKey(third.key)
+        val last = store().also { it.activate(session(token = "four"), fourth, content("four"), next, draft to first) }
+        assertEquals(setOf(fourth.id), secrets.keys.keys.toSet())
+        assertEquals(draft, cache.loadDraft(fourth))
+        assertEquals(1, drafts)
+        last.erase()
+        nothingIsLeft()
+    }
+
+    /** How the master password was protected is known without the session, until the person signs out. */
+    @Test fun theProtectionIsRemembered() {
+        val key = key()
+        val strong = session(token = "one").copy(stretching = Stretching(KDF.PBKDF2(600_000), "salt"))
+        val old = store().also { it.activate(strong, key, content("one"), null) }
+        secrets.session = null
+        fun allows(iterations: Int) = VaultCache(directory).knownStretching()!!
+            .allows(strong.server, strong.email, Stretching(KDF.PBKDF2(iterations), "salt"))
+        assertTrue(allows(600_000))
+        assertFalse(allows(599_999))
+        // A later sign-in without a master password says nothing about it, and a stronger one counts from then on.
+        val krotri = store().also { it.activate(session(token = "two"), key(), content("two"), old) }
+        assertFalse(allows(599_999))
+        val last = store()
+        last.activate(strong.copy(stretching = Stretching(KDF.PBKDF2(700_000), "salt")), key(), content("three"), krotri)
+        assertFalse(allows(600_000))
+        File(directory, "stretching").writeText("{}")
+        refuses(VaultError.KeyStorage) { cache.knownStretching() }
+        last.erase()
+        assertNull(cache.knownStretching())
+        nothingIsLeft()
     }
 
     @Test fun aChangeGoesIntoTheCopy() {

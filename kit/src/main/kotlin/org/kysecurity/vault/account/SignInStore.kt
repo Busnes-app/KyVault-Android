@@ -56,14 +56,17 @@ class SignInStore(private val secrets: PhoneSecrets, private val cache: VaultCac
     /**
      * From here on this is the phone's sign-in. When it can't be saved, the one before ([old]) stays as it was. What
      * becomes of [key] is decided here alone: a caller that removed it after a failure could take the only one.
-     * [draft]: what the person was writing, which comes along.
+     * [draft]: what the person was writing, which comes along, and the key it lies on this phone for.
      */
-    fun activate(session: Session, key: StoredKey, content: VaultCache.Content, old: SignInStore?, draft: Draft? = null) {
+    fun activate(
+        session: Session, key: StoredKey, content: VaultCache.Content, old: SignInStore?, draft: Pair<Draft, StoredKey>? = null,
+    ) {
         if (old == null) {
             try { takeFirst(session, key, content) } catch (error: Exception) { erase(); throw error }
             return
         }
         synchronized(old) {
+            val hadDraft = cache.hasDraft(key)
             try {
                 if (old.state != State.ACTIVE) throw VaultError.Cancelled
                 takeOver(session, key, content, draft)
@@ -72,7 +75,7 @@ class SignInStore(private val secrets: PhoneSecrets, private val cache: VaultCac
                 val named = runCatching { cache.keyID() }
                 if (named.isSuccess && named.getOrNull() != key.id) {
                     runCatching { secrets.removeUserKey(key.id) }
-                    cache.giveUpDraftMove()
+                    if (!hadDraft) cache.saveDraft(null, key)
                 }
                 throw error
             }
@@ -89,6 +92,7 @@ class SignInStore(private val secrets: PhoneSecrets, private val cache: VaultCac
         if (state != State.PENDING) throw VaultError.Cancelled
         secrets.saveSession(session)
         secrets.addUserKey(key)
+        KnownStretching.of(session)?.let(cache::saveStretching)
         cache.save(content, key)
         state = State.ACTIVE
     }
@@ -100,16 +104,20 @@ class SignInStore(private val secrets: PhoneSecrets, private val cache: VaultCac
      * for the new key before that step, and the old key stays for as long as something might need it.
      */
     @Synchronized
-    private fun takeOver(session: Session, key: StoredKey, content: VaultCache.Content, draft: Draft?) {
+    private fun takeOver(session: Session, key: StoredKey, content: VaultCache.Content, draft: Pair<Draft, StoredKey>?) {
         if (state != State.PENDING) throw VaultError.Cancelled
         secrets.addUserKey(key)
-        if (draft != null) cache.moveDraft(draft, key)
+        if (draft != null) {
+            cache.saveDraft(draft.first, key)
+            if (cache.loadDraft(key) == null) throw VaultError.Storage
+        }
         secrets.saveSession(session)
+        KnownStretching.of(session)?.let(cache::saveStretching)
         cache.save(content, key)
         state = State.ACTIVE
-        if (draft != null) cache.finishDraftMove()
+        if (draft != null && !cache.haveSameDraft(draft.second, key)) cache.saveDraft(null, draft.second)
         // An old key left behind opens nothing any more, unless a draft is still sealed for it.
-        if (!cache.hasDraft || cache.loadDraft(key) != null) runCatching { secrets.removeOtherUserKeys(key.id) }
+        if (!cache.hasOtherDrafts(key)) runCatching { secrets.removeOtherUserKeys(key.id) }
     }
 
     @Synchronized

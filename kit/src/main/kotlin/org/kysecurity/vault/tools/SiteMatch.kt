@@ -7,7 +7,8 @@ import org.kysecurity.vault.model.LoginURI
 
 /**
  * Which logins belong to a website. Only the same host, or one below it, counts: a login saved for `bank.test` is
- * offered on `login.bank.test`, and one saved for `login.bank.test` is not offered on `evil.bank.test`.
+ * offered on `login.bank.test`, and one saved for `login.bank.test` is not offered on `evil.bank.test`. Another port is
+ * another site.
  */
 object SiteMatch {
     /** The host of an address as people save it, with or without a scheme. Names in other scripts come as `xn--…`. */
@@ -21,18 +22,22 @@ object SiteMatch {
             null, 0, 1 -> {
                 val saved = host(entry.uri) ?: return false
                 val isExact = entry.match == 1
-                if (isExact && port(entry.uri) != port(asked)) return false
+                if (port(entry.uri) != port(asked)) return false
                 // The host "exactly" is what match 1 means. An IP address has nothing below it, and under a public
                 // suffix such as `co.za` or `github.io` strangers have their own sites.
                 saved == visited || !isExact && !isIP(saved) && visited.endsWith(".$saved") &&
                     saved.split('.').size > PublicSuffixes.length(visited)
             }
-            2 -> asked.startsWith(entry.uri) && host(entry.uri) == visited
+            2 -> asked.startsWith(entry.uri) && host(entry.uri) == visited && port(entry.uri) == port(asked)
             3 -> asked == entry.uri
             // Regular expressions come from the vault and could hang the phone; "never" means never.
             else -> false
         }
     }
+
+    /** Whether only the port keeps a login from [site]. Android names the host of a page but never its port. */
+    fun isOnAnotherPort(entry: LoginURI, site: String): Boolean =
+        entry.match in setOf(null, 0, 1, 2) && host(entry.uri) == host(site) && port(entry.uri) != port(site)
 
     /**
      * Whether a page at [origin] may use passkeys of [site]: the same host or one below it, over https, and never the

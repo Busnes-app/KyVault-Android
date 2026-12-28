@@ -1,6 +1,7 @@
 package org.kysecurity.vault
 
 import com.sun.net.httpserver.HttpServer
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
@@ -48,22 +49,26 @@ class HTTPTests {
 
     @AfterEach fun stop() { done.countDown(); server.stop(0); threads.shutdownNow() }
 
-    private suspend fun get(path: String, limit: Long = Long.MAX_VALUE) =
-        client.send(HTTPRequest("GET", "http://127.0.0.1:${server.address.port}$path", maxReply = limit).header("X-Test", "1"))
+    private suspend fun get(path: String, limit: Long = Long.MAX_VALUE, isSealed: Boolean = false) = client.send(
+        HTTPRequest("GET", "http://127.0.0.1:${server.address.port}$path", maxReply = limit, isSealed = isSealed).header("X-Test", "1"),
+    )
 
     @Test fun readsAnswersUpToTheLimit() {
-        for (way in listOf("size", "told")) {
+        fun files() = File(System.getProperty("java.io.tmpdir")).list { _, name -> name.startsWith("answer") }!!.toSet()
+        val before = files()
+        for ((way, isSealed) in listOf("size" to false, "told" to false, "size" to true, "told" to true)) {
             for (size in listOf(0, 1, 1000)) {
-                val reply = runBlocking { get("/$way/$size") }
+                val reply = runBlocking { get("/$way/$size", isSealed = isSealed) }
                 assertEquals(200, reply.status)
                 assertTrue(reply.body.contentEquals(ByteArray(size) { 7 }))
             }
-            assertEquals(500, runBlocking { get("/$way/500", 500) }.body.size)
+            assertEquals(500, runBlocking { get("/$way/500", 500, isSealed) }.body.size)
             val refusal = VaultError.Refused("This is too large for the app.")
-            refuses(refusal) { get("/$way/501", 500) }
-            refuses(refusal) { get("/$way/1001") }
-            refuses(refusal) { get("/$way/900000") }
+            refuses(refusal) { get("/$way/501", 500, isSealed) }
+            refuses(refusal) { get("/$way/1001", isSealed = isSealed) }
+            refuses(refusal) { get("/$way/900000", isSealed = isSealed) }
         }
+        assertEquals(before, files())
         refuses(VaultError.Unreachable) { client.send(HTTPRequest("GET", "http://127.0.0.1:1/")) }
     }
 

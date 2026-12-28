@@ -31,6 +31,7 @@ import org.kysecurity.vault.model.VaultItem
 import org.kysecurity.vault.model.belongs
 import org.kysecurity.vault.model.canAutoFill
 import org.kysecurity.vault.model.valueFor
+import org.kysecurity.vault.tools.SiteMatch
 
 /**
  * The logins for one form: only those that surely belong there, and nothing to get around that. [site] is the page a
@@ -65,6 +66,9 @@ fun FillScreen(model: AppModel, form: FillForm, site: FillTarget.Site?, onClose:
     val target by produceState<FillTarget?>(site, vault) { if (site == null) value = apps.target(form.app, usable, model.links) }
     val now = target ?: return Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
     val matching = remember(usable, now) { usable.filter { it.belongs(now) } }
+    val hasPort = remember(usable, site) {
+        site != null && usable.any { item -> item.content?.uris.orEmpty().any { SiteMatch.isOnAnotherPort(it, site.uri) } }
+    }
     var isBusy by remember { mutableStateOf(false) }
 
     fun use(item: VaultItem) {
@@ -91,7 +95,8 @@ fun FillScreen(model: AppModel, form: FillForm, site: FillTarget.Site?, onClose:
         if (matching.isEmpty()) item(key = "none") {
             Empty(
                 "No login for $place", Icons.Rounded.Key,
-                if (site != null) "Look at the address first: if you expected your login here, this may be an imitation of the real site. Only if you are sure, open Krotri Vault, edit the login and add ${site.uri} to its websites."
+                if (site != null) "Look at the address first: if you expected your login here, this may be an imitation of the real site. Only if you are sure, open Krotri Vault, edit the login and add ${site.uri} to its websites." +
+                    if (hasPort) " A login saved with a port, such as :8443, needs that too, because Android does not say which port a page uses." else ""
                 else "If you have one, open Krotri Vault, edit it and choose “Add app”. An app gets a login only after that, because any app can use the name of another one.",
             )
         }

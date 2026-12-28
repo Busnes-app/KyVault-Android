@@ -86,6 +86,25 @@ class ToolTests {
         no("bank.test", "https://bank.test", 5)
         no(".*", "https://bank.test", 4)
         no("", "https://bank.test")
+        // Another port is another site.
+        for (match in listOf(null, 0, 1)) {
+            yes("https://bank.test:8443", "https://bank.test:8443/a", match)
+            no("https://bank.test:8443", "https://bank.test:9443", match)
+            no("https://bank.test:8443", "https://bank.test", match)
+            no("https://bank.test", "https://bank.test:8443", match)
+            yes("https://bank.test:443", "https://bank.test", match)
+            yes("http://bank.test", "https://bank.test", match)
+        }
+        yes("bank.test:8443", "https://login.bank.test:8443")
+        no("bank.test:8443", "https://login.bank.test:9443")
+        yes("https://bank.test:8443", "https://bank.test:8443/a", 2)
+        no("https://bank.test:84", "https://bank.test:8443", 2)
+        no("https://bank.test", "https://bank.test:8443", 2)
+        fun hint(saved: String, match: Int? = null) = SiteMatch.isOnAnotherPort(LoginURI(saved, match), "https://bank.test")
+        assertTrue(hint("https://bank.test:8443"))
+        assertFalse(hint("https://bank.test"))
+        assertFalse(hint("https://other.test:8443"))
+        assertFalse(hint("https://bank.test:8443", 5))
         no("androidapp://com.bank", "https://bank.test")
     }
 }

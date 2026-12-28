@@ -1,6 +1,8 @@
 package org.kysecurity.vault.account
 
+import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -16,6 +18,7 @@ import okhttp3.RequestBody
 import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSink
+import okio.BufferedSource
 import org.kysecurity.vault.model.JSON
 
 /** Holds tokens and hashes: it has no text form, so it can't end up in a log. */
@@ -27,13 +30,15 @@ class HTTPRequest(
     val timeoutSeconds: Long = 120,
     /** The largest answer that is any use, in bytes. */
     val maxReply: Long = Long.MAX_VALUE,
+    /** The answer is encrypted, so it may pass through a file on its way into the memory. */
+    val isSealed: Boolean = false,
 ) {
-    fun header(name: String, value: String) = HTTPRequest(method, url, headers + (name to value), body, timeoutSeconds, maxReply)
+    fun header(name: String, value: String) = HTTPRequest(method, url, headers + (name to value), body, timeoutSeconds, maxReply, isSealed)
 
     fun body(type: String, body: ByteArray) =
-        HTTPRequest(method, url, headers + ("Content-Type" to type), body, timeoutSeconds, maxReply)
+        HTTPRequest(method, url, headers + ("Content-Type" to type), body, timeoutSeconds, maxReply, isSealed)
 
-    fun timeout(seconds: Long) = HTTPRequest(method, url, headers, body, seconds, maxReply)
+    fun timeout(seconds: Long) = HTTPRequest(method, url, headers, body, seconds, maxReply, isSealed)
 
     override fun toString() = "HTTPRequest"
 }
@@ -77,7 +82,7 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
 
                 override fun onResponse(call: Call, response: Response) {
                     val reply = try {
-                        response.use { Result.success(HTTPReply(it.code, read(it, minOf(maxBody, request.maxReply)), it.headers.getInstant("Date"))) }
+                        response.use { Result.success(HTTPReply(it.code, read(it, minOf(maxBody, request.maxReply), request.isSealed), it.headers.getInstant("Date"))) }
                     } catch (error: VaultError) {
                         Result.failure(error)
                     } catch (_: IOException) {
@@ -93,17 +98,46 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
     }
 
     /** Given up as soon as it is too large, before it can fill the memory. */
-    private fun read(response: Response, limit: Long): ByteArray {
+    private fun read(response: Response, limit: Long, isSealed: Boolean): ByteArray {
         val source = response.body.source()
         val length = response.body.contentLength()
         if (length > limit) throw TOO_LARGE
         // A size known beforehand needs no second copy.
         if (length >= 0) return ByteArray(length.toInt()).also(source::readFully)
+        if (isSealed) return readThroughFile(source, limit)
         val buffer = Buffer()
         while (source.read(buffer, 64 * 1024) != -1L) {
             if (buffer.size > limit) throw TOO_LARGE
         }
         return buffer.readByteArray()
+    }
+
+    /** Of an unknown size, and still in the memory only once. The file loses its name before anything is in it. */
+    private fun readThroughFile(source: BufferedSource, limit: Long): ByteArray {
+        val file = onDisk { File.createTempFile("answer", null) }
+        try {
+            return onDisk { RandomAccessFile(file, "rw") }.use { whole ->
+                file.delete()
+                val piece = ByteArray(64 * 1024)
+                var size = 0L
+                while (true) {
+                    val count = source.read(piece)
+                    if (count < 0) break
+                    size += count
+                    if (size > limit) throw TOO_LARGE
+                    onDisk { whole.write(piece, 0, count) }
+                }
+                ByteArray(size.toInt()).also { onDisk { whole.seek(0); whole.readFully(it) } }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    private inline fun <T> onDisk(work: () -> T): T = try {
+        work()
+    } catch (_: IOException) {
+        throw VaultError.Refused("There is not enough free space on this phone for this file.")
     }
 
     private companion object {

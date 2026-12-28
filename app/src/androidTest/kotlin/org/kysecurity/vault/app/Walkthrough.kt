@@ -513,7 +513,7 @@ class Walkthrough {
         val model = (phone.context.applicationContext as VaultApp).model
         val email = "walker@example.test"
         val (session, _) = PasswordSignIn(
-            ServerAddress.typed(server)!!, email, PhoneInfo("5d0c8f0e-7f0b-4d5e-9d4f-3b1f0c0a7e11", "Another device"), null, model.transport,
+            ServerAddress.typed(server)!!, email, PhoneInfo("5d0c8f0e-7f0b-4d5e-9d4f-3b1f0c0a7e11", "Another device"), transport = model.transport,
         ).start(PASSWORD)
         val master = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
             .generateSecret(PBEKeySpec(PASSWORD.toCharArray(), email.toByteArray(), 600_000, 256)).encoded

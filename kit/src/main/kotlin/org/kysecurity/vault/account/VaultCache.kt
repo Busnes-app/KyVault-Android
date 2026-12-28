@@ -38,14 +38,14 @@ fun replaceFile(file: File, data: ByteArray) {
  * encrypted, sealed again as a whole because it also names folders, organisations and dates.
  * In front stands the name of the key that opens it.
  *
- * Beside it lies what the person has begun to write and not saved yet, sealed for the same user key.
+ * Beside it lies what the person has begun to write and not saved yet, sealed for the same user key. Every user key has
+ * a file of its own for that, so nothing written later takes the place of a draft that could not be opened.
  */
-class VaultCache(directory: File) {
+class VaultCache(private val directory: File) {
     class Content(val sync: ByteArray, val revision: Long, val date: Instant = Instant.now())
 
     private val file = File(directory, "vault.sealed")
-    private val draft = File(directory, "draft.sealed")
-    private val movingDraft = File(directory, "draft.moving")
+    private val stretching = File(directory, "stretching")
     private val erasing = File(directory, "erasing")
 
     fun save(content: Content, key: StoredKey) {
@@ -85,42 +85,19 @@ class VaultCache(directory: File) {
 
     /** Null takes it away. It is bound to the user key itself, which a repeated sign-in brings back under a new name. */
     fun saveDraft(content: Draft?, key: StoredKey) {
-        if (content == null) return removeDraft()
-        // A move that the app did not live to finish: the newer draft may not stay behind an older one.
-        if (openDraft(movingDraft, key) != null) finishDraftMove()
-        writeDraft(draft, content, key)
-        movingDraft.delete()
-    }
-
-    /**
-     * Lays the draft down for a new user key, beside the one for the key before, and makes sure that it opens. Until
-     * [finishDraftMove] both are there, so whichever key the copy names in the end finds its own.
-     */
-    fun moveDraft(content: Draft, key: StoredKey) {
-        writeDraft(movingDraft, content, key)
-        if (openDraft(movingDraft, key) == null) throw VaultError.Storage
-    }
-
-    fun finishDraftMove() {
-        try {
-            Files.move(movingDraft.toPath(), draft.toPath(), StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: IOException) {
-            // It is found where it is, too.
+        val file = draftFile(key)
+        if (content == null) {
+            file.delete()
+            File(file.path + ".next").delete()
+            return
         }
-    }
-
-    fun giveUpDraftMove() { movingDraft.delete() }
-
-    private fun writeDraft(file: File, content: Draft, key: StoredKey) {
         val nonce = randomBytes(NONCE_BYTES)
         replaceFile(file, nonce + AES.sealGCM(content.encode(), key(key.key, DRAFT), nonce, DRAFT))
     }
 
     /** Null when there is none this key opens. What can't be opened is left where it is. */
-    fun loadDraft(key: StoredKey): Draft? = openDraft(movingDraft, key) ?: openDraft(draft, key)
-
-    private fun openDraft(file: File, key: StoredKey): Draft? = try {
-        val data = file.readBytes()
+    fun loadDraft(key: StoredKey): Draft? = try {
+        val data = draftFile(key).readBytes()
         if (data.size < NONCE_BYTES) null
         else Draft.decode(AES.openGCM(data.from(NONCE_BYTES), key(key.key, DRAFT), data.copyOf(NONCE_BYTES), DRAFT))
     } catch (_: IOException) {
@@ -129,13 +106,38 @@ class VaultCache(directory: File) {
         null
     }
 
-    val hasDraft: Boolean get() = draft.exists() || movingDraft.exists()
+    fun hasDraft(key: StoredKey): Boolean = draftFile(key).exists()
 
-    fun removeDraft() {
-        for (file in listOf(draft, movingDraft)) {
-            file.delete()
-            File(file.path + ".next").delete()
-        }
+    /** Whether two keys, whatever their names, share one draft. */
+    fun haveSameDraft(one: StoredKey, other: StoredKey): Boolean = draftFile(one) == draftFile(other)
+
+    /** Whether something is still sealed for a user key other than this one. When the phone can't say, there may be. */
+    fun hasOtherDrafts(key: StoredKey): Boolean {
+        val own = draftFile(key).name
+        return directory.list()?.any { it != own && isDraft(it) } ?: true
+    }
+
+    /** Whether a draft for another user key was written after the one for [key], or there is none for [key]. */
+    fun hasNewerDraft(key: StoredKey): Boolean {
+        val own = draftFile(key)
+        val written = own.lastModified()
+        return directory.listFiles().orEmpty().any { it != own && isDraft(it.name) && it.lastModified() > written }
+    }
+
+    /** Whether the draft for [key] was written after the one for [other]. */
+    fun isNewerDraft(key: StoredKey, other: StoredKey): Boolean = draftFile(key).lastModified() > draftFile(other).lastModified()
+
+    private fun draftFile(key: StoredKey) = File(directory, "draft-${key(key.key, DRAFT_NAME).copyOf(8).toHexString()}.sealed")
+
+    private fun isDraft(name: String) = name.startsWith("draft-") && name.endsWith(".sealed")
+
+    fun saveStretching(known: KnownStretching) = replaceFile(stretching, known.encode())
+
+    /** Null when no master password was ever used here. Throws when there is something that can't be read. */
+    fun knownStretching(): KnownStretching? {
+        if (!stretching.exists()) return null
+        val data = try { stretching.readBytes() } catch (_: IOException) { throw VaultError.KeyStorage }
+        return KnownStretching.decode(data) ?: throw VaultError.KeyStorage
     }
 
     /** The person's sign-out has begun. Should the app end before it is done, the next start finishes it. */
@@ -145,9 +147,11 @@ class VaultCache(directory: File) {
     fun beginErasing() { try { erasing.createNewFile() } catch (_: IOException) {} }
 
     fun erase() {
-        file.delete()
-        File(file.path + ".next").delete()
-        removeDraft()
+        for (file in listOf(file, stretching)) {
+            file.delete()
+            File(file.path + ".next").delete()
+        }
+        directory.listFiles().orEmpty().filter { it.name.startsWith("draft-") }.forEach(File::delete)
         erasing.delete()
     }
 
@@ -159,6 +163,7 @@ class VaultCache(directory: File) {
     private companion object {
         val LABEL = "krotri-vault/cache/v1".utf8
         val DRAFT = "krotri-vault/draft/v1".utf8
+        val DRAFT_NAME = "krotri-vault/draft-name/v1".utf8
         const val ID_BYTES = 16
         const val NONCE_BYTES = 12
     }

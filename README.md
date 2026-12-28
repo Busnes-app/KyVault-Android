@@ -10,6 +10,8 @@ A password manager for Krotri accounts and for your own Vaultwarden-compatible s
 - Logins, cards, identities, bank accounts and notes, with search, folders, favourites, archive and trash
 - Filling in logins in apps and browsers, after a tap and only where they belong; an app has to be added to its login first
 - An unsaved edit survives a lock and the end of the app
+- A login saved for one port, such as `https://host:8443`, is filled in only after you also add the address without the port:
+  Android does not tell an app the port of a website
 - Passkeys: made, kept and used through Android's own sheet, on Android 14 and later
 - Attached files of up to 50 MB: saved to a place you choose, without encryption, and opened from there
 - One-time codes and a password generator

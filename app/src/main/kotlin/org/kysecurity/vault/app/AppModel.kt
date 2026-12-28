@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.kysecurity.vault.account.HTTPClient
+import org.kysecurity.vault.account.KnownStretching
 import org.kysecurity.vault.account.PhoneInfo
 import org.kysecurity.vault.account.Session
 import org.kysecurity.vault.account.SignInStore
@@ -359,23 +360,31 @@ class AppModel(private val context: Context) {
         }
     }
 
-    /** What was begun before a sign-in. After a change of the user key only the old one on this phone opens it. */
-    private suspend fun keptDraft(key: StoredKey, owner: Session): Draft? {
-        if (phase == Phase.OPEN) return draft
-        val found = withContext(Dispatchers.IO) { cache.loadDraft(key) }
-        if (found != null || !cache.hasDraft) return found
-        val ids = withContext(Dispatchers.IO) { (listOfNotNull(runCatching { cache.keyID() }.getOrNull()) + keys.userKeyIDs()).distinct() }
-        for (id in ids) {
+    /**
+     * The key on this phone for what was begun before a sign-in with [key], null when there is nothing. After a change of
+     * the user key only an old one opens it. The newest that can be opened counts; the others stay where they are.
+     */
+    private suspend fun draftKey(key: StoredKey, owner: Session): StoredKey? {
+        suspend fun <T> stored(look: () -> T): T = withContext(Dispatchers.IO) { look() }
+        var best = key.takeIf { stored { cache.loadDraft(key) } != null }
+        if (!stored { cache.hasNewerDraft(best ?: key) }) return best
+        for (id in stored { (listOfNotNull(runCatching { cache.keyID() }.getOrNull()) + keys.userKeyIDs()).distinct() }) {
             try {
                 val old = keys.userKey(presence, id, owner) ?: continue
-                withContext(Dispatchers.IO) { cache.loadDraft(old) }?.let { return it }
+                val now = best
+                if (stored { cache.loadDraft(old) != null && (now == null || cache.isNewerDraft(old, now)) }) best = old
             } catch (error: VaultError) {
                 if (error == VaultError.Cancelled) throw error
             }
+            val found = best ?: continue
+            if (!stored { cache.hasNewerDraft(found) }) return found
         }
-        problem = "The changes you had not saved could not be opened on this phone."
-        return null
+        problem = "Changes you had not saved could not be opened. They stay on this phone, and the next sign-in tries again."
+        return best
     }
+
+    /** What this phone remembers of the master password's protection, even when the sign-in got lost. */
+    suspend fun knownStretching(): KnownStretching? = withContext(Dispatchers.IO) { cache.knownStretching() }
 
     // Signing in and out
 
@@ -410,7 +419,8 @@ class AppModel(private val context: Context) {
         checkOwner(vault, before)
         if (cannotStart) checkKeptVault(key, api.session)
         val openKey = this.key
-        val kept = keptDraft(key, api.session)
+        storeDraft()
+        val kept = if (draft == null) draftKey(key, api.session) else null
 
         keys.prepare(presence, key, api.session)
         val content = VaultCache.Content(data, revision)
@@ -419,8 +429,12 @@ class AppModel(private val context: Context) {
             // What is kept without a sign-in is replaced as carefully as with one.
             val old = this@AppModel.keeper ?: if (cannotStart) SignInStore(keys, cache, isStored = true) else null
             val session = api.session
+            storeDraft()
+            val shown = draft
+            val shownKey = this@AppModel.key
             // Locked while the sign-in went on: the newest is what was stored then.
-            val writing = if (phase == Phase.OPEN) draft else if (openKey != null) cache.loadDraft(openKey) else kept
+            val writing = if (shown != null && shownKey != null) shown to shownKey
+                else listOfNotNull(openKey, kept).firstNotNullOfOrNull { from -> cache.loadDraft(from)?.let { it to from } }
             try {
                 checkOwner(vault, before)
             } catch (error: Exception) {
@@ -435,8 +449,13 @@ class AppModel(private val context: Context) {
             needsSignIn = false
             generation += 1
             isSyncing = false
-            open(vault, key, content, if (phase == Phase.OPEN) draft else cache.loadDraft(key) ?: writing)
-            if (draft != null) { draftNumber += 1; storeDraft() }
+            val wasOpen = phase == Phase.OPEN
+            // One that an old key has only now opened comes on screen like after unlocking.
+            val isFound = wasOpen && shown == null && writing != null
+            open(vault, key, content, if (wasOpen && !isFound) draft else cache.loadDraft(key) ?: writing?.first)
+            if (isFound) openings += 1
+            // Also when it was given up while it was carried along.
+            if (shown != null || draft != null) { draftNumber += 1; storeDraft() }
             lockUnlessBack()
         }
     }

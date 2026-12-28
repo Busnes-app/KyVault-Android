@@ -142,12 +142,12 @@ class Vault private constructor(
         val revision = item.revision
         if (revision == null || revision != base.revision) throw VaultError.ChangedElsewhere
         val content = edited.rememberingPassword(old, now)
-        // Only what a save may say. The server refuses or ignores the rest of its own answer.
-        val kept = listOf(
-            "type", "key", "organizationId", "name", "notes", "fields", "passwordHistory", "data", "archivedDate",
-            item.kind.field,
-        )
-        val body = JSON.Obj(kept.mapNotNull { name -> cipher[name]?.let { name to it } }.toMap())
+        val kept = KEPT + item.kind.field
+        // A save replaces the whole item, so what this app does not know goes back too.
+        val unknown = (cipher as JSON.Obj).fields.filter { (name, value) ->
+            value != JSON.Null && name.replaceFirstChar(Char::lowercaseChar).let { it !in kept && it !in LEFT_OUT }
+        }
+        val body = JSON.Obj(kept.mapNotNull { name -> cipher[name]?.let { name to it } }.toMap() + unknown)
             .with("lastKnownRevisionDate", JSON.Text(revision))
         val key = keys.item(cipher)
         val data = SealedItem.text(cipher, item.kind)
@@ -269,6 +269,20 @@ class Vault private constructor(
     }
 
     companion object {
+        /** What a save repeats from the server's answer, beside the part named after the kind of item. */
+        private val KEPT = listOf("type", "key", "organizationId", "name", "notes", "fields", "passwordHistory", "data", "archivedDate")
+
+        /** What only the server says about an item, or [saveRequest] says anew. */
+        internal val LEFT_OUT = setOf(
+            "id", "object", "revisionDate", "creationDate", "deletedDate", "edit", "viewPassword", "permissions",
+            "organizationUseTotp", "collectionIds", "attachments", "folderId", "favorite", "reprompt", "encryptedFor",
+            "encryptedByKeyId", "lastKnownRevisionDate",
+        ) + ItemKind.entries.map { it.field }
+
+        /** Names in the server's answer about an item that this app has no idea of. */
+        internal fun unknownNames(cipher: JSON): Set<String> =
+            (cipher as? JSON.Obj)?.fields?.keys.orEmpty().map { it.replaceFirstChar(Char::lowercaseChar) }.toSet() - KEPT.toSet() - LEFT_OUT
+
         /** The answer to a sync, with the answer to a later change of one item in it. */
         fun putting(answer: ByteArray, into: ByteArray): ByteArray {
             val cipher = JSON.parse(answer)

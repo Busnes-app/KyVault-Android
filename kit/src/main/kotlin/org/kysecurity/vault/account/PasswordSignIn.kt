@@ -9,14 +9,15 @@ import org.kysecurity.vault.model.JSON
 
 /**
  * Signing in with a master password. Keeps the stretched password between the first try and the second step, so it is
- * typed and stretched once. The password itself is never sent. [earlier] is the sign-in this one renews.
+ * typed and stretched once. The password itself is never sent. [earlier] is the sign-in this one renews, and [known]
+ * what this phone remembers even without it.
  */
 class PasswordSignIn(
     private val server: ServerAddress, email: String, private val phone: PhoneInfo, earlier: Session? = null,
-    private val transport: Transport,
+    known: KnownStretching? = null, private val transport: Transport,
 ) {
     private val email = email.trim().lowercase()
-    private val known = earlier?.takeIf { it.server == server && it.email.lowercase() == this.email }?.stretching
+    private val known = listOfNotNull(earlier?.let(KnownStretching::of), known)
     @Volatile private var master: Pair<MasterKey, Stretching>? = null
 
     /** The first try. Throws [VaultError.NeedsCode] when the account wants a code: then call [finish]. */
@@ -24,7 +25,7 @@ class PasswordSignIn(
         val stretching = prelogin()
         if (!stretching.kdf.isAcceptable) throw VaultError.WeakKDF
         // Checked before anything made from the password leaves the phone: weaker settings would make it easy to guess.
-        if (known != null && (stretching.salt != known.salt || !stretching.kdf.isAsStrong(known.kdf))) throw VaultError.WeakerKDF
+        if (known.any { !it.allows(server, email, stretching) }) throw VaultError.WeakerKDF
         master = withContext(Dispatchers.Default) { MasterKey(password, stretching.salt, stretching.kdf) } to stretching
         return finish(null)
     }

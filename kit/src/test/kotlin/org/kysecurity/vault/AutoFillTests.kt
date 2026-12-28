@@ -64,6 +64,8 @@ class AutoFillTests {
         assertTrue(fits("bank.test", secure))
         assertFalse(fits("https://bank.test.evil.example", secure))
         assertFalse(fits("https://bank.test", secure, match = 5))
+        // The phone does not say which port a page uses.
+        assertFalse(fits("https://login.bank.test:8443", secure))
         // A page that anybody on the way can change gets only what was saved for such a page.
         assertFalse(fits("https://bank.test", open))
         assertFalse(fits("bank.test", open))

@@ -103,7 +103,7 @@ fun ServerSignIn(model: AppModel, server: String = "", email: String = "", onClo
                 val started = signIn
                 val result = if (started != null && ways.isNotEmpty()) started.finish(way to code.trim()) else {
                     val typed = ServerAddress.typed(address) ?: throw VaultError.NotAVault
-                    val new = PasswordSignIn(typed, name.trim(), model.phone, model.account, model.transport)
+                    val new = PasswordSignIn(typed, name.trim(), model.phone, model.account, model.knownStretching(), model.transport)
                     signIn = new
                     new.start(password)
                 }

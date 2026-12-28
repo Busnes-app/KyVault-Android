@@ -87,7 +87,7 @@ class VaultAPI(session: Session, private val transport: Transport, private val s
         val place = if (url.rawPath.orEmpty().startsWith("/attachments/")) {
             session.server.origin + url.rawPath + url.rawQuery?.let { "?$it" }.orEmpty()
         } else if (url.scheme.equals("https", ignoreCase = true)) link else throw VaultError.NotAVault
-        val reply = transport(HTTPRequest("GET", place, timeoutSeconds = 600, maxReply = VaultAttachment.SIZE_LIMIT))
+        val reply = transport(HTTPRequest("GET", place, timeoutSeconds = 600, maxReply = VaultAttachment.SIZE_LIMIT, isSealed = true))
         return if (reply.isSuccess) reply.body else throw if (reply.status >= 500 || reply.status == 429) VaultError.Busy
             else VaultError.Refused("The server did not hand over this file.")
     }

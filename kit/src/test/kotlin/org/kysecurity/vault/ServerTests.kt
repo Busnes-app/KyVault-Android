@@ -111,7 +111,7 @@ class ServerTests {
         lateinit var api: VaultAPI
         lateinit var key: VaultKey
 
-        fun signIn() = PasswordSignIn(server, email, phone, null, transport)
+        fun signIn() = PasswordSignIn(server, email, phone, transport = transport)
 
         fun use(signedIn: Pair<Session, VaultKey>) {
             api = VaultAPI(signedIn.first, transport) {}
@@ -195,8 +195,10 @@ class ServerTests {
         val before = person.vault()
         val old = before.items.single { it.id == made.id }
         val changed = before.saveRequest(old.content!!.with("password", "second"), old, null, false, false)
-        person.api.saveItem(changed, old.id)
+        person.api.saveItem(JSON.parse(changed).with("laterField", JSON.of("a" to JSON.Num(1))).data, old.id)
         // The same change once more comes from a version that is no longer the newest.
+        // It takes a name it does not know, and says none that this app does not know: either would change what an edit sends.
+        for (cipher in JSON.parse(person.api.sync())["ciphers"]!!.array!!) assertEquals(emptySet<String>(), Vault.unknownNames(cipher))
         val stale = runCatching { person.api.saveItem(changed, old.id) }.exceptionOrNull()
         assertEquals(VaultError.ChangedElsewhere, stale)
         val now = person.vault().items.single { it.id == made.id }

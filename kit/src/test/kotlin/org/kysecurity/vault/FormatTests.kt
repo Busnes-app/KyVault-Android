@@ -350,6 +350,24 @@ class FormatTests {
         return vault.replacing(body.data).second.content!!
     }
 
+    /** What a later server says beside the known parts of an item goes back with an edit, and its own remarks do not. */
+    @Test fun anEditKeepsUnknownParts() {
+        val vectors = Vectors.load("v1")
+        val key = Vectors.userKey(vectors)
+        val sync = Vectors.sync(vectors)
+        val id = Vault.open(sync.data, key).items.first { it.content != null }.id
+        val raw = sync["ciphers"]!!.array!!.single { it["id"]?.string == id }
+        val later = raw.with("laterField", JSON.of("a" to JSON.Num(1))).with("LaterName", JSON.Text("x")).with("emptyField", JSON.Null)
+            .with("Object", JSON.Text("cipher")).with("permissions", JSON.of("delete" to JSON.Bool(true)))
+        assertEquals(setOf("laterField", "laterName", "emptyField"), Vault.unknownNames(later))
+        val vault = Vault.open(Vault.putting(later.data, sync.data), key)
+        val item = vault.item(id)
+        val body = vault.change(item.content!!.copy(name = "New"), item)
+        assertEquals(later["laterField"], body["laterField"])
+        assertEquals("x", (body as JSON.Obj).fields["LaterName"]?.string)
+        for (name in listOf("emptyField", "Object", "object", "permissions", "id", "edit", "revisionDate")) assertFalse(name in body.fields, name)
+    }
+
     /** What the server answers to a change goes into the copy on the phone, without a new sync. */
     @Test fun aChangeGoesIntoASync() {
         val vectors = Vectors.load("v1")

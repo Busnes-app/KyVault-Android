@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.kysecurity.vault.account.HTTPReply
 import org.kysecurity.vault.account.HTTPRequest
+import org.kysecurity.vault.account.KnownStretching
 import org.kysecurity.vault.account.PasswordSignIn
 import org.kysecurity.vault.account.PhoneInfo
 import org.kysecurity.vault.account.SecondFactor
@@ -176,11 +177,21 @@ class AccountTests {
                 reply(200, answer.with("salt", JSON.optional(case.salt)))
             }
             val earlier = session().copy(stretching = Stretching(case.before, "a@example.test"))
-            val signIn = PasswordSignIn(earlier.server, "A@example.test", PhoneInfo("d", "p"), earlier, server.transport)
-            val error = runCatching { runBlocking { signIn.start("x") } }.exceptionOrNull()
-            assertEquals(!case.passes, error == VaultError.WeakerKDF, "${case.before} ${case.now}")
-            assertEquals(if (case.passes) 2 else 1, server.requests.size)
+            // The sign-in before may be lost. What is remembered beside it says the same.
+            val known = KnownStretching.decode(KnownStretching.of(earlier)!!.encode())
+            for ((session, kept) in listOf(earlier to null, null to known)) {
+                val asked = server.requests.size
+                val signIn = PasswordSignIn(earlier.server, "A@example.test", PhoneInfo("d", "p"), session, kept, server.transport)
+                val error = runCatching { runBlocking { signIn.start("x") } }.exceptionOrNull()
+                assertEquals(!case.passes, error == VaultError.WeakerKDF, "${case.before} ${case.now}")
+                assertEquals(if (case.passes) 2 else 1, server.requests.size - asked)
+            }
+            // Another account's settings are its own.
+            val other = PasswordSignIn(earlier.server, "b@example.test", PhoneInfo("d", "p"), null, known, server.transport)
+            assertFalse(runCatching { runBlocking { other.start("x") } }.exceptionOrNull() == VaultError.WeakerKDF)
+            assertFalse("example" in known!!.encode().decodeToString())
         }
+        assertNull(KnownStretching.of(session()))
     }
 
     @Test fun anEditMustKnowTheServersVersion() {
