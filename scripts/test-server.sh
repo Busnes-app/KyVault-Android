@@ -54,7 +54,7 @@ docker network inspect vault-test > /dev/null 2>&1 || docker network create vaul
 docker run -d --name vault-test-server --network vault-test -e DOMAIN=https://10.0.2.2:8443 "$server" > /dev/null
 docker run -d --name vault-test-proxy --network vault-test -p 8443:8443 -v "$out/tls:/tls:ro" "$proxy" \
   caddy run --config /tls/Caddyfile > /dev/null
-for _ in $(seq 60); do
+for _ in $(seq 40); do
   if curl -fsS --max-time 5 --cacert "$out/ca.pem" https://localhost:8443/alive > /dev/null 2>&1; then
     echo "The test server answers."
     exit 0
@@ -62,5 +62,7 @@ for _ in $(seq 60); do
   sleep 1
 done
 echo "The test server does not answer." >&2
-docker logs --tail 20 vault-test-proxy >&2
+docker ps -a --filter name=vault-test >&2
+docker logs --tail 40 vault-test-server >&2
+docker logs --tail 3 vault-test-proxy >&2
 exit 1
