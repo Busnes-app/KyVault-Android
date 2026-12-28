@@ -119,11 +119,12 @@ class ServerTests {
         /** Turns on codes from an authenticator app and returns its key. */
         suspend fun useCodes(): String {
             val hash = JSON.Text(MasterKey(password, email, KDF.PBKDF2(600_000)).loginHash())
-            val secret = api.call("POST", "/api/two-factor/get-authenticator", JSON.of("masterPasswordHash" to hash).data)
-                .json["key"]!!.string!!
+            val offered = api.call("POST", "/api/two-factor/get-authenticator", JSON.of("masterPasswordHash" to hash).data).json
+            val secret = offered["authenticator"]!!["key"]!!.string!!
             api.call("PUT", "/api/two-factor/authenticator", JSON.of(
                 "masterPasswordHash" to hash, "key" to JSON.Text(secret),
                 "token" to JSON.Text(OneTimeCode.parse(secret)!!.code()),
+                "userVerificationToken" to offered["userVerificationToken"]!!,
             ).data)
             return secret
         }
