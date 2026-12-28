@@ -51,7 +51,8 @@ CADDY
 
 docker rm -f vault-test-server vault-test-proxy > /dev/null 2>&1 || true
 docker network inspect vault-test > /dev/null 2>&1 || docker network create vault-test > /dev/null
-docker run -d --name vault-test-server --network vault-test -e DOMAIN=https://10.0.2.2:8443 "$server" > /dev/null
+docker run -d --name vault-test-server --network vault-test -e DOMAIN=https://10.0.2.2:8443 \
+  -e I_REALLY_WANT_VOLATILE_STORAGE=true "$server" > /dev/null
 docker run -d --name vault-test-proxy --network vault-test -p 8443:8443 -v "$out/tls:/tls:ro" "$proxy" \
   caddy run --config /tls/Caddyfile > /dev/null
 for _ in $(seq 40); do
