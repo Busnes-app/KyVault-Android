@@ -241,8 +241,8 @@ class ServerTests {
         person.api.archiveItem(made.id, false)
         assertFalse(kept().isArchived)
 
-        // What an export holds comes back the same as new items.
-        val file = VaultFile.read(VaultFile.of(person.vault()).write())
+        // What a file to import holds comes back the same as new items.
+        val file = VaultFile.read(fileOf(person.vault()).write())
         assertEquals(0, file.left)
         for (entry in file.entries) {
             val copy = person.add(entry.content, null, entry.favorite, entry.needsCheck)

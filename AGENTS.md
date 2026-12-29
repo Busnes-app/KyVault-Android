@@ -44,6 +44,7 @@ weakness to the owner, never in an issue or a commit message.
 - "Saved" is said only once the server and this phone's copy have it. An unsaved edit survives a lock and the end of the app.
   A user key is removed only when nothing on the phone is sealed for it any more.
 - Encryption that is unknown or damaged is reported as such, never guessed at. No weaker settings than the ones last seen.
+- The app has no export of the vault. The owner decided that; don't bring it back without them.
 - No Google Play services, no Firebase, no analytics. Android 12 (API 31) and later.
 - The package is `org.kysecurity.vault` and builds carry the suffix `.dev` until the owner decides otherwise.
 - Releases, tags, signing keys and store entries need the owner.

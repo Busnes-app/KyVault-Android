@@ -22,7 +22,6 @@ import org.kysecurity.vault.account.HTTPRequest
 import org.kysecurity.vault.account.PasswordSignIn
 import org.kysecurity.vault.account.PhoneInfo
 import org.kysecurity.vault.account.ServerAddress
-import org.kysecurity.vault.model.VaultFile
 import org.kysecurity.vault.tools.OneTimeCode
 
 /**
@@ -179,7 +178,7 @@ class Walkthrough {
             phone.tap("Appearance")
             look("appearance")
             phone.tap(By.desc("Back"))
-            phone.tap("Import and export")
+            phone.tap("Import")
             look("files")
             phone.tap(By.desc("Back"))
             phone.reach(By.text("Lock now")).click()
@@ -240,22 +239,9 @@ class Walkthrough {
         phone.find(By.text("Bicycle lock"))
 
         phone.tap("Settings")
-        phone.tap("Import and export")
+        phone.tap("Import")
         phone.picture("files")
-        phone.tap("Export the vault")
-        phone.find(By.text("Export without encryption?"))
-        phone.picture("export")
-        phone.find(By.text("Export anyway")).click()
-        phone.pin()
-        saveInFiles()
-        phone.find(By.text("Import and export"))
-        SystemClock.sleep(2000)
-        val name = phone.shell("ls /sdcard/Download").lines().single { it.startsWith("krotri-vault-") }
-        val file = VaultFile.read(phone.shell("cat /sdcard/Download/$name").toByteArray())
-        phone.shell("rm /sdcard/Download/$name")
-        assertEquals(0, file.left)
-        assertEquals("ada@fernmail.test", file.entries.single { it.content.name == "Fern Mail" }.content.username)
-        assertEquals("Travel", file.entries.single { it.content.name == "Harbour Rail" }.folder)
+        assertFalse("The vault can be exported", phone.sees(By.textContains("xport"), 1000))
 
         for (result in listOf("2 items were added.", "Everything in this file is already in your vault.")) {
             phone.tap("Choose a file")

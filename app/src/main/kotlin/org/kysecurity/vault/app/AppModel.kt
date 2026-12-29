@@ -719,19 +719,6 @@ class AppModel(private val context: Context) {
     /** How many items of a file have been added so far, and of how many. */
     var importing by mutableStateOf<Pair<Int, Int>?>(null); private set
 
-    /** Asked before a file is chosen: the phone makes that file at once, and a refusal would leave an empty one. */
-    suspend fun mayExport(): Boolean = withFile { presence.check("Export your vault"); true } == true
-
-    /** Writes the vault to the file the person has chosen, readable for anybody. */
-    suspend fun export(to: Uri) = into(to) { vault ->
-        val left = withContext(Dispatchers.IO) {
-            val file = VaultFile.of(vault)
-            write(to) { it.write(file.write()) }
-            file.left
-        }
-        if (left == 0) show("Exported") else problem = "Exported. $left items are missing because this phone can't read them."
-    }
-
     /** Writes a file of [item] to where the person wants it, readable for whoever may read there. */
     suspend fun save(file: VaultAttachment, item: VaultItem, to: Uri): Boolean = into(to) { vault ->
         val api = api ?: throw VaultError.Cancelled

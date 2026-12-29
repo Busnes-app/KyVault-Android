@@ -53,7 +53,7 @@ class VaultFileTests {
     /** From a vault of either format into one of either format, where items read before may not leave their places behind. */
     @Test fun betweenVaults() {
         for (from in listOf("v1", "v2")) {
-            val file = VaultFile.of(Vectors.vault(from))
+            val file = fileOf(Vectors.vault(from))
             assertTrue(file.entries.isNotEmpty())
             val read = VaultFile.read(file.write())
             assertEquals(file.entries.map { it.content.plain() }, read.entries.map { it.content })
@@ -66,13 +66,6 @@ class VaultFileTests {
                 }
             }
         }
-    }
-
-    @Test fun whatStaysOut() {
-        val vault = Vectors.vault("v1")
-        val out = vault.items.filter { it.organizationID != null || it.isDeleted }.mapNotNull { it.content?.name }
-        val names = VaultFile.of(vault).entries.map { it.content.name }
-        assertTrue(names.none { it in out })
     }
 
     @Test fun tables() {

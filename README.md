@@ -15,10 +15,10 @@ A password manager for Krotri accounts and for your own Vaultwarden-compatible s
 - Passkeys: made, kept and used through Android's own sheet, on Android 14 and later
 - Attached files of up to 50 MB: saved to a place you choose, without encryption, and opened from there
 - One-time codes and a password generator
-- Import from JSON and CSV files of other password managers and browsers, and export to a JSON file
+- Import from JSON and CSV files of other password managers and browsers. The vault itself can't be exported
 - Light and dark
 
-Still missing: adding and removing attached files. Export files are not encrypted, and encrypted ones can't be imported.
+Still missing: adding and removing attached files. Encrypted files can't be imported.
 
 Sign-in with a Krotri account has not been tried against a live server. Nothing has been tried on a real phone.
 

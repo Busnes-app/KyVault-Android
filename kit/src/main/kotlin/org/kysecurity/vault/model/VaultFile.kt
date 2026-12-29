@@ -1,15 +1,14 @@
 package org.kysecurity.vault.model
 
 import java.net.URI
-import java.time.Instant
 import org.kysecurity.vault.account.VaultError
 import org.kysecurity.vault.crypto.CryptoError
 import org.kysecurity.vault.crypto.utf8Text
 
 /**
- * Items in a file nobody has encrypted, to move them between password managers. The JSON form is the one described at
- * https://bitwarden.com/help/condition-bitwarden-import/, which many of them read. Tables (CSV) are only read, with the
- * column names of the common browsers and password managers.
+ * Items in a file nobody has encrypted, to bring them here from another password manager. The JSON form is the one described
+ * at https://bitwarden.com/help/condition-bitwarden-import/, which many of them write. Tables (CSV) are read by the column
+ * names of the common browsers and password managers. The app reads such files and never writes one.
  */
 class VaultFile(
     val entries: List<Entry>,
@@ -25,42 +24,8 @@ class VaultFile(
 
     override fun toString() = "VaultFile"
 
-    fun write(now: Instant = Instant.now()): ByteArray {
-        val folders = entries.mapNotNull(Entry::folder).distinct()
-        // The numbers only tie the items to the folders of this one file.
-        fun id(folder: String) = "00000000-0000-4000-8000-%012d".format(folders.indexOf(folder) + 1)
-        return JSON.of(
-            "folders" to JSON.Arr(folders.map { JSON.of("id" to JSON.Text(id(it)), "name" to JSON.Text(it)) }),
-            "items" to JSON.Arr(entries.map { entry ->
-                val kind = entry.content.kind
-                val start = JSON.of(
-                    "type" to JSON.Num(kind.number.toLong()), "organizationId" to JSON.Null,
-                    "folderId" to JSON.optional(entry.folder?.let(::id)), "favorite" to JSON.Bool(entry.favorite),
-                    "reprompt" to JSON.Num(if (entry.needsCheck) 1 else 0), "name" to JSON.Text(""), "notes" to JSON.Null,
-                )
-                var item = entry.content.plain().writeFields(start, ItemContent(kind), now, JSON::Text)
-                val part = item[kind.field] as JSON.Obj
-                // The checksum only means something next to an encrypted address.
-                part["uris"]?.array?.let { uris ->
-                    item = item.with(kind.field, part.with("uris", JSON.Arr(uris.map { it.with("uriChecksum", null) })))
-                }
-                if (entry.isArchived) item.with("archivedDate", JSON.Text(now.vaultText)) else item
-            }),
-        ).data
-    }
-
     companion object {
         const val SIZE_LIMIT = 20 * 1024 * 1024
-
-        /** The person's own items. Those in the trash and those of organisations stay out of it. */
-        fun of(vault: Vault): VaultFile {
-            val own = vault.items.filter { it.organizationID == null && !it.isDeleted }
-            val folders = vault.folders.associate { it.id to it.name }
-            val entries = own.mapNotNull { item ->
-                item.content?.let { Entry(it, folders[item.folderID], item.isFavorite, item.needsCheck, item.isArchived) }
-            }
-            return VaultFile(entries, own.size - entries.size)
-        }
 
         fun read(file: ByteArray): VaultFile {
             val text = try { file.utf8Text() } catch (_: CryptoError) { throw unknown() }.removePrefix("\uFEFF")
