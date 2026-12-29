@@ -270,6 +270,7 @@ class Walkthrough {
         phone.launch()
         phone.pinIfAsked()
         phone.type("search", "form-person")
+        phone.find(By.text("1 item")) // Before that the list still moves.
         phone.tap("Test Form")
         phone.tap(By.res("edit"))
         phone.tap(By.res("add-app"))

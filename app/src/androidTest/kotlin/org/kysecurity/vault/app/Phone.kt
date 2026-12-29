@@ -65,19 +65,29 @@ class Phone : TestWatcher() {
 
     fun gone(what: BySelector) = assertTrue("Still on screen: $what", device.wait(Until.gone(what), WAIT))
 
-    /** Scrolls the page until [what] is there. */
+    /** Scrolls the page until [what] is there. When it never comes, `scroll.txt` beside the pictures has every step. */
     fun reach(what: BySelector): UiObject2 {
         if (sees(what, 2000)) return find(what)
-        for (direction in listOf(Direction.DOWN, Direction.UP)) repeat(12) {
-            val page = device.findObject(By.pkg(context.packageName).scrollable(true)) ?: return find(what)
-            page.setGestureMargin(page.visibleBounds.height() / 5)
-            val goesOn = page.scroll(direction, 0.6f)
-            device.waitForIdle()
-            device.findObject(what)?.let { return it }
-            if (!goesOn) return@repeat
+        val steps = StringBuilder("$what\n")
+        for (direction in listOf(Direction.DOWN, Direction.UP)) {
+            var stops = 0
+            for (step in 1..12) {
+                val page = device.findObject(By.pkg(context.packageName).scrollable(true)) ?: return find(what)
+                page.setGestureMargin(page.visibleBounds.height() / 5)
+                // A slow phone may say "at the end" too early, so one such answer is not enough.
+                if (page.scroll(direction, 0.6f)) stops = 0 else stops++
+                device.waitForIdle()
+                if (sees(what, 500)) return find(what)
+                steps.append("$direction, stops $stops: ${words()}\n")
+                if (stops == 4) break
+            }
         }
+        File(pictures, "scroll.txt").appendText(steps.toString())
         return find(what)
     }
+
+    private fun words(): List<String> = device.findObjects(By.pkg(context.packageName).text(Pattern.compile(".+")))
+        .mapNotNull { try { it.text } catch (_: StaleObjectException) { null } }
 
     /** What is on screen may be drawn again between finding and touching it. */
     private fun <T> steady(work: () -> T): T {
