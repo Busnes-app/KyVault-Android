@@ -2,6 +2,7 @@ package org.kysecurity.vault.app
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -58,28 +59,49 @@ class Phone : TestWatcher() {
         assertTrue("The app did not come up", device.wait({ it.hasObject(app) || it.hasObject(question) }, WAIT))
     }
 
+    /**
+     * UiAutomator remembers what it saw until the app reports a change. Compose reports changes only to services such as
+     * TalkBack, so what is remembered can be old: a list that has moved shows none of its new lines. This forgets it.
+     */
+    private fun lookAfresh() {
+        if (Build.VERSION.SDK_INT >= 34) InstrumentationRegistry.getInstrumentation().uiAutomation.clearCache()
+    }
+
     fun find(what: BySelector, wait: Long = WAIT): UiObject2 =
-        device.wait(Until.findObject(what), wait) ?: throw AssertionError("Not on screen: $what")
+        (if (sees(what, wait)) device.findObject(what) else null) ?: throw AssertionError("Not on screen: $what")
 
-    fun sees(what: BySelector, wait: Long = WAIT): Boolean = device.wait(Until.hasObject(what), wait) == true
+    fun sees(what: BySelector, wait: Long = WAIT): Boolean {
+        if (device.wait(Until.hasObject(what), wait) == true) return true
+        lookAfresh()
+        return device.hasObject(what)
+    }
 
-    fun gone(what: BySelector) = assertTrue("Still on screen: $what", device.wait(Until.gone(what), WAIT))
+    fun gone(what: BySelector) {
+        if (device.wait(Until.gone(what), WAIT) == true) return
+        lookAfresh()
+        assertTrue("Still on screen: $what", !device.hasObject(what))
+    }
 
     /** Scrolls the page until [what] is there. When it never comes, `scroll.txt` beside the pictures has every step. */
     fun reach(what: BySelector): UiObject2 {
         if (sees(what, 2000)) return find(what)
         val steps = StringBuilder("$what\n")
         for (direction in listOf(Direction.DOWN, Direction.UP)) {
-            var stops = 0
+            var before = words()
+            var same = 0
             for (step in 1..12) {
                 val page = device.findObject(By.pkg(context.packageName).scrollable(true)) ?: return find(what)
                 page.setGestureMargin(page.visibleBounds.height() / 5)
-                // A slow phone may say "at the end" too early, so one such answer is not enough.
-                if (page.scroll(direction, 0.6f)) stops = 0 else stops++
+                // What it answers about the end of the page comes from the reports that Compose does not send.
+                page.scroll(direction, 0.6f)
                 device.waitForIdle()
+                lookAfresh()
                 if (sees(what, 500)) return find(what)
-                steps.append("$direction, stops $stops: ${words()}\n")
-                if (stops == 4) break
+                val now = words()
+                steps.append("$direction: $now\n")
+                same = if (now == before) same + 1 else 0
+                before = now
+                if (same == 2) break
             }
         }
         File(pictures, "scroll.txt").appendText(steps.toString())
