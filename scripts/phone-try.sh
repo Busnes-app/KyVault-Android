@@ -237,6 +237,8 @@ for port in $server_port $page_port; do route "$port" || stop "No route to the t
 
 email=try-$(openssl rand -hex 6)@example.test
 password=$(openssl rand -hex 16)
+# By a file: the phone writes every command in its log.
+printf '%s\n' "$password" | timeout -k 5 30 "$the_adb" shell "cat > $remote/password" 9>&- || stop "The phone did not take the password of the test account"
 
 # --- Android's question for the PIN ---
 
@@ -288,7 +290,7 @@ part() { # name of the test, what it shows
   adb shell "rm -f $remote/asked-* $remote/done-*"
   LIMIT=480 adb shell am instrument -w -e class "org.kysecurity.vault.app.PhoneTry#$test" -e wait 45000 -e answers $remote \
     -e pictured com.android.credentialmanager,org.mozilla.firefox -e server localhost:$server_port \
-    -e page http://localhost:$page_port/ -e email "$email" -e password "$password" -e file "$saved_file" \
+    -e page http://localhost:$page_port/ -e email "$email" -e file "$saved_file" \
     $package.test/androidx.test.runner.AndroidJUnitRunner > "$out/$test.txt" 2>&1 &
   instrument=$!
   while kill -0 $instrument 2> /dev/null; do
@@ -309,8 +311,8 @@ part() { # name of the test, what it shows
   instrument=
   if [ -n "$fatal" ]; then result "$point" failed "$fatal"; return 1; fi
   # Counted and thrown away: the log of the phone has other apps in it. The test tool itself writes down what it types.
-  leaks=$((leaks + $(adb logcat -d -v time -T "$since" 2> /dev/null | grep -vE ' [VDI]/(UiDevice|UiObject2|By|Until|QueryController|InteractionController)' |
-    grep -cE "Quiet-Harbour-52|ticket-Lantern-7|form-Secret-1|web-Secret-1|$password")))
+  leaks=$((leaks + $(adb logcat -d -v time -T "$since" 2> /dev/null | grep -avE ' [VDI]/(UiDevice|UiObject2|By|Until|QueryController|InteractionController)' |
+    grep -acE "Quiet-Harbour-52|ticket-Lantern-7|form-Secret-1|web-Secret-1|$password")))
   if grep -q '^OK (1 test)' "$out/$test.txt"; then
     result "$point" passed
   else
@@ -350,7 +352,11 @@ if part a_prepare 'accounts made on the test server' && { fresh; part b_firstSta
   else result "$in_firefox" "not tested" "not installed"; fi
   adb shell pm enable $page_package > /dev/null
   fresh; fills
-  if part f_fillInATestBrowser "$in_test"; then
+  if ! part f_fillInATestBrowser "$in_test"; then
+    skip "$passkeys"
+  elif [ "$(ask pm has-feature android.software.credentials)" != true ]; then
+    result "$passkeys" "not tested" "this phone has no passkey service"
+  else
     put_back
     fresh
     for name in credential_service credential_service_primary; do
@@ -358,8 +364,6 @@ if part a_prepare 'accounts made on the test server' && { fresh; part b_firstSta
     done
     sleep 2
     part h_passkeys "$passkeys"
-  else
-    skip "$passkeys"
   fi
   adb shell pm disable $page_package > /dev/null
   put_back

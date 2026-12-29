@@ -25,7 +25,9 @@ class PhoneTry {
     private val arguments = InstrumentationRegistry.getArguments()
     private val server = argument("server")
     private val email = argument("email")
-    private val password = argument("password")
+
+    /** Not an argument: Android writes those in its log. */
+    private val password by lazy { phone.shell("cat ${argument("answers")}/password").trim().ifEmpty { error("Without password") } }
     private val file = argument("file")
 
     private fun argument(name: String) = arguments.getString(name) ?: error("Without $name")
@@ -211,7 +213,7 @@ class PhoneTry {
         phone.tap(By.res("edit"))
         phone.type("username", "changed-offline")
         phone.tap(By.res("save"))
-        phone.find(By.textStartsWith("Could not reach the server"))
+        phone.find(By.textStartsWith("Could not reach the server. Your changes are kept on this phone"))
         phone.picture("without-server")
         phone.tap("OK")
         phone.find(By.text("changed-offline"))

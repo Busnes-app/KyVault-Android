@@ -354,7 +354,7 @@ class Walkthrough {
         phone.type("username", "nobody")
         phone.tap(By.res("save"))
         // Not saved, said so, and still in the form.
-        phone.find(By.textStartsWith("Could not reach the server"))
+        phone.find(By.textStartsWith("Could not reach the server. Your changes are kept on this phone"))
         phone.tap("OK")
         phone.find(By.text("nobody"))
         SystemClock.sleep(1000)

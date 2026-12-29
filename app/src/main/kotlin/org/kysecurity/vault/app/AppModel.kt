@@ -668,7 +668,12 @@ class AppModel(private val context: Context) {
         val key = key
         val keeper = keeper
         val mine = generation
-        return change(onConflict) { api ->
+        val kept = draft
+        val keptNumber = draftNumber
+        // Stored before it is sent, so that what is said about it when the server can't be reached is true.
+        val isStored = kept != null && key != null && keeper != null &&
+            withContext(Dispatchers.IO) { runCatching { write(kept, keptNumber, key, keeper) }.isSuccess }
+        val outcome = change(onConflict) { api ->
             val vault = vault ?: throw VaultError.Cancelled
             val answers = (if (base == null) vault.parts(new.content.plain()) else listOf(new.content)).map { content ->
                 val body = withContext(Dispatchers.Default) { vault.saveRequest(content, base, new.folderID, new.favorite, new.needsCheck) }
@@ -685,6 +690,10 @@ class AppModel(private val context: Context) {
             }
             { sync -> answers.fold(sync) { all, answer -> Vault.putting(answer, all) } }
         }
+        if (outcome == Outcome.FAILED && mine == generation && isStored && problem == VaultError.Unreachable.text) {
+            problem = "Could not reach the server. Your changes are kept on this phone, but not saved yet. Save them again when you are connected."
+        }
+        return outcome
     }
 
     suspend fun place(item: VaultItem, folderID: String?, favorite: Boolean): Outcome =
