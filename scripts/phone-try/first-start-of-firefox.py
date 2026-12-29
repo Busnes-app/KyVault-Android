@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ElementTree
 
 FIREFOX = "org.mozilla.firefox"
 # The first of these that is on the page is chosen.
-CHOICES = ["Not now", "Skip", "No thanks", "Maybe later", "Don’t allow", "Don't allow", "Continue", "Start browsing", "Save and start browsing", "Get started"]
+CHOICES = ["Not now", "Skip", "No thanks", "Maybe later", "Don’t allow", "Don't allow", "Continue", "Start browsing", "Save and start browsing", "Get started", "Cancel"]
 
 
 def adb(*words: str) -> bytes:

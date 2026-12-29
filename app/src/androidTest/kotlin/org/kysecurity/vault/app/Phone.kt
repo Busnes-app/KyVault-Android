@@ -138,6 +138,8 @@ class Phone : TestWatcher() {
         assertTrue("No button on Android's sheet", sees(yes))
         picture(picture)
         find(yes).click()
+        // Before somebody's first passkey, Android 14 explains what one is, with a button of the same name.
+        if (!sees(question, 5000)) steady { device.findObject(yes)?.click() }
     }
 
     fun openForm(name: String, address: String? = null) {
