@@ -188,7 +188,18 @@ class PhoneTry {
 
         phone.openForm("PasskeyForm", "https://form.example.test.other.example")
         phone.find(By.text("Use a passkey")).click()
-        phone.find(By.textStartsWith("Not signed in"))
+        // Android may offer another device by itself. Nothing of this vault may be among that.
+        val sheet = By.pkg("com.android.credentialmanager").depth(0)
+        val refused = By.textStartsWith("Not signed in")
+        assertTrue("No answer", phone.device.wait({ it.hasObject(refused) || it.hasObject(sheet) }, Phone.WAIT))
+        if (phone.sees(refused, 1000)) return
+        phone.device.findObject(By.text("View options"))?.click()
+        phone.picture("passkey-other-site")
+        for (word in listOf("Krotri Vault", "passkey-person", "Web Form")) {
+            assertFalse("$word is offered to another site", phone.sees(By.textContains(word), 1000))
+        }
+        phone.device.pressBack()
+        phone.find(refused)
     }
 
     /** The script has taken away the route to the server. */
