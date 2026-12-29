@@ -158,8 +158,16 @@ class Phone : TestWatcher() {
 
     fun signedIn(name: String) {
         find(By.pkg("${context.packageName}.test").depth(0))
+        closeKeyboard()
         find(By.text("Sign in")).click()
         find(By.text("Signed in as $name"))
+    }
+
+    /** On a small screen it covers the button. Without a keyboard "back" would leave the page. */
+    fun closeKeyboard() {
+        SystemClock.sleep(1000) // It comes up again after the login is filled in.
+        if ("mInputShown=true" in shell("dumpsys input_method")) device.pressBack()
+        device.waitForIdle()
     }
 
     val question = By.pkg("com.android.systemui").clazz("android.widget.EditText")

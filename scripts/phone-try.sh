@@ -277,7 +277,7 @@ answer() {
 
 leaks=0
 part() { # name of the test, what it shows
-  local test=$1 point=$2 asked last='' since status=0 turn=0
+  local test=$1 point=$2 remark asked last='' since status=0 turn=0
   if [ -n "$fatal" ]; then result "$point" "not tested" "stopped before: $fatal"; return 1; fi
   if [ -n "$unlock" ] && ! timeout 60 "$unlock" < /dev/null 9>&- > /dev/null 2>&1; then
     result "$point" "not tested" "the lock screen did not open"
@@ -315,7 +315,8 @@ part() { # name of the test, what it shows
     result "$point" passed
   else
     status=1
-    result "$point" failed "$(grep -m 1 -E 'Error|Exception|crashed' "$out/$test.txt" | cut -c 1-200)"
+    remark=$(grep -m 1 -E '^[a-z][A-Za-z0-9_.$]*(Error|Exception)' "$out/$test.txt" || grep -m 1 -E 'Error|crashed' "$out/$test.txt")
+    result "$point" failed "${remark:0:200}"
     # Only what our own app said when it crashed.
     adb logcat -b crash -d -v threadtime -T "$since" 2> /dev/null | awk -v ours="Process: $package" '
       { lines[NR] = $0; pid[NR] = $3 } index($0, ours) { mine[$3] = 1 }

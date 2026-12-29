@@ -163,15 +163,20 @@ private fun AutoFill(model: AppModel) {
 /** `Settings.ACTION_CREDENTIAL_PROVIDER`, which Android 14 already answers but only later versions name. */
 private const val CREDENTIAL_PROVIDER = "android.settings.CREDENTIAL_PROVIDER"
 
+/** Android 14 fails at this question itself while its settings name a service that it cannot find. */
+@RequiresApi(34)
+private fun CredentialManager.uses(service: ComponentName): Boolean =
+    try { isEnabledCredentialProviderService(service) } catch (_: RuntimeException) { false }
+
 @RequiresApi(34)
 @Composable
 private fun PasskeySwitch(model: AppModel) {
     val context = LocalContext.current
     val manager = remember { context.getSystemService(CredentialManager::class.java) } ?: return
     val service = remember { ComponentName(context, PasskeyService::class.java) }
-    var isOn by remember { mutableStateOf(manager.isEnabledCredentialProviderService(service)) }
+    var isOn by remember { mutableStateOf(manager.uses(service)) }
     LifecycleResumeEffect(Unit) {
-        isOn = manager.isEnabledCredentialProviderService(service)
+        isOn = manager.uses(service)
         onPauseOrDispose {}
     }
     Group("Passkeys", if (isOn) null else "Sites and apps then offer to keep their passkeys in your vault.") {

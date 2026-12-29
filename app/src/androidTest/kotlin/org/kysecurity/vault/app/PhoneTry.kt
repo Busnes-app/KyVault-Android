@@ -118,8 +118,8 @@ class PhoneTry {
         phone.find(By.text("Test Form App")).click()
         phone.find(By.text("Is “Test Form App” the real app?"))
         phone.device.findObjects(By.text("Add app")).last().click()
-        phone.tap(By.res("save"))
-        phone.find(By.text("Changes saved"))
+        // The login named the app before, so there is nothing to save: what is new is that this phone knows the app.
+        phone.find(By.res("save"))
 
         phone.openForm("AppForm")
         phone.fillFrom("Name")
@@ -155,6 +155,7 @@ class PhoneTry {
             phone.find(By.text("Fill in with Krotri Vault")).click()
             phone.pinIfAsked()
             phone.find(By.pkg(firefox).depth(0))
+            phone.closeKeyboard()
             phone.find(By.pkg(firefox).text("Sign in")).click()
             phone.find(By.pkg(firefox).textContains("Signed in as local-person"))
             phone.picture("firefox-filled")

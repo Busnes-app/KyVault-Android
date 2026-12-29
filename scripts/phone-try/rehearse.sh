@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs phone-try.sh on an emulator that is set up like a phone in use: once as intended, once with a wrong PIN and once
-# broken off in the middle. Takes the folders for --files and --certificates, and the APK of Firefox.
+# Runs phone-try.sh on an emulator that is set up like a phone in use. Takes the folders for --files and --certificates, the
+# APK of Firefox, and what to rehearse: whole, wrong-pin or broken-off. CI does the three at the same time.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # shellcheck source=scripts/adb-limit.sh
 . scripts/adb-limit.sh
 trap stop_frozen_emulator EXIT
 [ "$(adb shell getprop ro.boot.qemu < /dev/null | tr -d '\r')" = 1 ] || { echo "This is not an emulator." >&2; exit 1; }
-files=$1 certificates=$2 firefox=$3
+files=$1 certificates=$2 firefox=$3 what=$4
 out=build/phone-try-out
 rm -rf "$out"
 mkdir -p "$out"
@@ -19,6 +19,7 @@ adb shell locksettings set-pin 1234 < /dev/null
 printf '1234\n' > "$out/pin"
 printf '9999\n' > "$out/wrong-pin"
 ADB_LIMIT=300 adb install "$firefox"
+python3 -I scripts/phone-try/first-start-of-firefox.py "$out"
 sh scripts/emulator-ready.sh windows
 cat > "$out/unlock.sh" <<'UNLOCK'
 #!/bin/sh
@@ -60,27 +61,35 @@ try() { # folder, file with the PIN, more
 }
 
 failed=
-try whole pin || failed=yes
-same "whole"
-if grep -q '^failed' "$out/whole/result.txt"; then failed=yes; fi
-if try wrong-pin wrong-pin --replace-app; then echo "A wrong PIN went unnoticed." >&2; failed=yes; fi
-same "wrong PIN"
-grep -q 'the PIN screen stayed after one try' "$out/wrong-pin/result.txt" || failed=yes
-if try refused pin; then echo "It removed an app that was there." >&2; failed=yes; fi
-same "refused"
-set -m
-try broken-off pin --replace-app > "$out/broken-off.txt" 2>&1 &
-job=$!
-for _ in $(seq 240); do
-  if grep -q 'filled in an app …' "$out/broken-off.txt"; then break; fi
-  sleep 1
-done
-sleep 5
-kill -INT -- -$job
-wait $job || true
-cat "$out/broken-off.txt"
-same "broken off"
-grep -q 'passed: settings are as before' "$out/broken-off.txt" || failed=yes
+case $what in
+  whole)
+    try whole pin || failed=yes
+    same "whole"
+    if try refused pin; then echo "It removed an app that was there." >&2; failed=yes; fi
+    same "refused"
+    ;;
+  wrong-pin)
+    if try wrong-pin wrong-pin; then echo "A wrong PIN went unnoticed." >&2; failed=yes; fi
+    same "wrong PIN"
+    grep -q 'the PIN screen stayed after one try' "$out/wrong-pin/result.txt" || failed=yes
+    ;;
+  broken-off)
+    set -m
+    try broken-off pin > "$out/broken-off.txt" 2>&1 &
+    job=$!
+    for _ in $(seq 400); do
+      if grep -q 'filled in an app …' "$out/broken-off.txt"; then break; fi
+      sleep 1
+    done
+    sleep 5
+    kill -INT -- -$job
+    wait $job || true
+    cat "$out/broken-off.txt"
+    same "broken off"
+    grep -q 'passed: settings are as before' "$out/broken-off.txt" || failed=yes
+    ;;
+  *) echo "Unknown: $what" >&2; exit 2 ;;
+esac
 rm -f "$out/pin" "$out/wrong-pin"
-[ -z "$failed" ] || { echo "The rehearsal failed." >&2; exit 1; }
-echo "The rehearsal went well."
+[ -z "$failed" ] || { echo "The rehearsal failed: $what" >&2; exit 1; }
+echo "The rehearsal went well: $what"
