@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Test page</title>
+<style>input,button{display:block;font-size:20px;margin:16px 0}</style>
+<p id="answer">Nobody is signed in</p>
+<form>
+<input id="u" name="email" type="text" autocomplete="username" placeholder="Name">
+<input id="p" name="password" type="password" autocomplete="current-password" placeholder="Password">
+<button type="button">Sign in</button>
+</form>
+<script>
+document.querySelector("button").onclick = () => {
+  answer.textContent = p.value === "web-Secret-1" ? "Signed in as " + u.value : "Wrong password";
+};
+</script>
+</html>

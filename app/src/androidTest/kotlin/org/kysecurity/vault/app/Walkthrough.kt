@@ -4,10 +4,8 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
-import androidx.test.uiautomator.Until
 import java.io.File
 import java.nio.ByteBuffer
-import java.util.regex.Pattern
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -61,9 +59,6 @@ class Walkthrough {
         phone.picture("list")
     }
 
-    private fun saveInFiles() =
-        phone.find(By.pkg(FILES).text(Pattern.compile("save", Pattern.CASE_INSENSITIVE)).enabled(true)).click()
-
     @Test fun b_findAndShow() {
         unlock()
         phone.type("search", "rail")
@@ -77,7 +72,7 @@ class Walkthrough {
         phone.tap("Season-ticket.txt")
         phone.find(By.text("Save without encryption?"))
         phone.tap("Choose a place")
-        saveInFiles()
+        phone.saveInFiles()
         phone.find(By.text("File saved"))
         phone.picture("file")
         phone.find(By.text("Done")).click()
@@ -245,7 +240,7 @@ class Walkthrough {
 
         for (result in listOf("2 items were added.", "Everything in this file is already in your vault.")) {
             phone.tap("Choose a file")
-            phone.find(By.pkg(FILES).text("import.csv")).click()
+            phone.find(By.pkg(Phone.FILES).text("import.csv")).click()
             phone.find(By.text("It holds 2 items."))
             phone.find(By.text("Import items")).click()
             phone.find(By.text(result))
@@ -263,8 +258,8 @@ class Walkthrough {
 
     @Test fun e_fillInAnApp() {
         useForFilling()
-        openForm("AppForm")
-        fillFrom("Name")
+        phone.openForm("AppForm")
+        phone.fillFrom("Name")
         // A login names this app, but nobody has said yet that this is the real one.
         phone.find(By.text("No login for Test Form App"))
         assertFalse("A login is offered", phone.sees(By.text("Test Form"), 1000))
@@ -285,28 +280,28 @@ class Walkthrough {
         phone.device.findObjects(By.text("Add app")).last().click()
         phone.find(By.res("save"))
 
-        openForm("AppForm")
-        fillFrom("Name")
-        signedIn("form-person")
+        phone.openForm("AppForm")
+        phone.fillFrom("Name")
+        phone.signedIn("form-person")
         phone.picture("filled-app")
 
-        openForm("AppForm")
-        fillFrom("Password")
-        signedIn("form-person")
+        phone.openForm("AppForm")
+        phone.fillFrom("Password")
+        phone.signedIn("form-person")
     }
 
     @Test fun f_fillInABrowser() {
         useForFilling()
-        openForm("PageForm", "https://form.example.test/login")
-        fillFrom("Name")
+        phone.openForm("PageForm", "https://form.example.test/login")
+        phone.fillFrom("Name")
         phone.find(By.textStartsWith("Is Test Form App a browser"))
         phone.picture("fill-new-browser")
         phone.find(By.text("Trust this browser")).click()
-        signedIn("web-person")
+        phone.signedIn("web-person")
         phone.picture("filled-page")
 
-        openForm("PageForm", "https://form.example.test.other.example/")
-        fillFrom("Name")
+        phone.openForm("PageForm", "https://form.example.test.other.example/")
+        phone.fillFrom("Name")
         phone.find(By.textStartsWith("No login for form.example.test"))
         assertFalse("A login is offered", phone.sees(By.text("Web Form"), 1000))
         assertFalse("There is a way around it", phone.sees(By.res("search"), 1000))
@@ -320,9 +315,9 @@ class Walkthrough {
             phone.shell("settings put secure $setting ${phone.context.packageName}/org.kysecurity.vault.app.PasskeyService")
         }
         phone.device.waitForIdle()
-        openForm("PasskeyForm", "https://form.example.test")
+        phone.openForm("PasskeyForm", "https://form.example.test")
         phone.find(By.text("Make a passkey")).click()
-        android("passkey-android-make")
+        phone.android("passkey-android-make")
         phone.pin()
         phone.find(By.text("Save a passkey"))
         phone.find(By.text("Web Form"))
@@ -332,52 +327,21 @@ class Walkthrough {
         phone.find(By.text("Passkey made"))
 
         phone.find(By.text("Use a passkey")).click()
-        android("passkey-android-use")
+        phone.android("passkey-android-use")
         phone.pinIfAsked()
         phone.find(By.text("Signed in as person"))
         phone.picture("passkey-signed-in")
 
         // For a page of another site there is nothing.
-        openForm("PasskeyForm", "https://form.example.test.other.example")
+        phone.openForm("PasskeyForm", "https://form.example.test.other.example")
         phone.find(By.text("Use a passkey")).click()
         phone.find(By.textStartsWith("Not signed in"))
-    }
-
-    /** Android's own sheet, with one thing to choose from. */
-    private fun android(picture: String) {
-        phone.find(By.pkg("com.android.credentialmanager").depth(0))
-        val yes = By.pkg("com.android.credentialmanager").text(Pattern.compile("Continue|Create|Sign in|Save"))
-        assertTrue("No button on Android's sheet", phone.sees(yes))
-        phone.picture(picture)
-        phone.find(yes).click()
     }
 
     /** Android forgets the choice whenever the app is stopped by force, as before each part. */
     private fun useForFilling() {
         phone.shell("settings put secure autofill_service ${phone.context.packageName}/org.kysecurity.vault.app.FillService")
         phone.device.waitForIdle()
-    }
-
-    private fun openForm(name: String, address: String? = null) {
-        // A new task, emptied first.
-        val said = phone.shell(
-            "am start -W -f 0x10008000 -n ${phone.context.packageName}.test/org.kysecurity.vault.forms.$name" +
-                address?.let { " --es address $it" }.orEmpty(),
-        )
-        assertTrue("The form did not start: $said", "Status: ok" in said)
-        phone.find(By.text("Nobody is signed in"))
-    }
-
-    private fun fillFrom(field: String) {
-        phone.device.wait(Until.findObjects(By.clazz("android.widget.EditText")), Phone.WAIT)[if (field == "Name") 0 else 1].click()
-        phone.find(By.text("Fill in with Krotri Vault")).click()
-        phone.pinIfAsked()
-    }
-
-    private fun signedIn(name: String) {
-        phone.find(By.pkg("${phone.context.packageName}.test").depth(0))
-        phone.find(By.text("Sign in")).click()
-        phone.find(By.text("Signed in as $name"))
     }
 
     /** `walkthrough.sh` turns the network off before this and on after it. */
@@ -516,7 +480,6 @@ class Walkthrough {
     }
 
     private companion object {
-        const val FILES = "com.google.android.documentsui"
         const val PASSWORD = "correct horse battery"
     }
 }

@@ -11,7 +11,7 @@ server=vaultwarden/server:1.38.0@sha256:56a42f2a8c00a9cdc4ba9e4bcbbe752799d2fa60
 proxy=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 out=$PWD/build/test-server
 rm -rf "$out"
-mkdir -p "$out/tls" "$out/res/raw" "$out/res/xml"
+mkdir -p "$out/tls"
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=Vault test authority" \
   -addext "basicConstraints=critical,CA:TRUE" -keyout "$out/tls/ca.key" -out "$out/ca.pem" 2> /dev/null
@@ -22,22 +22,7 @@ openssl x509 -req -in "$out/tls/server.csr" -CA "$out/ca.pem" -CAkey "$out/tls/c
   -extfile "$out/tls/server.ext" -out "$out/tls/server.pem" 2> /dev/null
 chmod a+r "$out/tls/server.key"
 
-cp "$out/ca.pem" "$out/res/raw/test_ca.pem"
-cat > "$out/res/xml/network_security_config.xml" <<'XML'
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false">
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </base-config>
-    <debug-overrides>
-        <trust-anchors>
-            <certificates src="@raw/test_ca" />
-        </trust-anchors>
-    </debug-overrides>
-</network-security-config>
-XML
+scripts/trust-authority.sh "$out/ca.pem" "$out/res"
 cat > "$out/tls/Caddyfile" <<'CADDY'
 {
 	auto_https off

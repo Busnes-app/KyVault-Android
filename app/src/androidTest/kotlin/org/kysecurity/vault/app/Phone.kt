@@ -17,13 +17,27 @@ import org.junit.Assert.assertTrue
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 
-/** An emulator with the PIN 1234, used the way a person does: by what is on screen. */
+/**
+ * An emulator with the PIN 1234, used the way a person does: by what is on screen. On somebody's phone nothing here knows
+ * the PIN: `scripts/phone-try.sh` answers the question, and names a folder where both sides say how far they are.
+ */
 class Phone : TestWatcher() {
     val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     val device: UiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
     private val pictures = File(context.getExternalFilesDir(null), "pictures").apply { mkdirs() }
 
+    private val answers = InstrumentationRegistry.getArguments().getString("answers")
+    private var isAnswering = false
+
     override fun failed(error: Throwable, description: Description) {
+        if (answers != null) {
+            // Nothing is looked at while a PIN may be on its way, and no picture is taken of somebody's other apps.
+            if (isAnswering) return
+            val front = device.currentPackageName
+            if (front !in OURS && front !in InstrumentationRegistry.getArguments().getString("pictured").orEmpty().split(",")) {
+                return File(pictures, "failed-${description.methodName}.txt").writeText("In front: $front")
+            }
+        }
         picture("failed-${description.methodName}")
         runCatching { device.dumpWindowHierarchy(File(pictures, "failed-${description.methodName}.xml")) }
     }
@@ -92,16 +106,69 @@ class Phone : TestWatcher() {
     fun pin() {
         assertTrue("The phone did not ask for its PIN", sees(question))
         device.waitForIdle()
+        if (answers != null) return waitForAnswer(answers)
         shell("input text 1234")
         shell("input keyevent 66")
         gone(question)
     }
 
-    fun pinIfAsked() { if (sees(question, 5000)) pin() }
+    /** Says that the question is there, and does not look at the screen again before it is said to be gone. */
+    private fun waitForAnswer(folder: String) {
+        val number = System.currentTimeMillis()
+        isAnswering = true
+        shell("touch $folder/asked-$number")
+        val end = SystemClock.uptimeMillis() + 60_000
+        while (shell("ls $folder").lines().none { it.trim() == "done-$number" }) {
+            if (SystemClock.uptimeMillis() > end) throw AssertionError("Nobody answered the phone's question")
+            SystemClock.sleep(300)
+        }
+        isAnswering = false
+        gone(question)
+    }
+
+    fun pinIfAsked() { if (sees(question, WAIT / 4)) pin() }
+
+    /** The button of Android's file app, found by its ID: its word depends on the language of the phone. */
+    fun saveInFiles() = find(By.pkg(FILES).res("android", "button1").enabled(true)).click()
+
+    /** Android's own sheet, with one thing to choose from. */
+    fun android(picture: String) {
+        find(By.pkg("com.android.credentialmanager").depth(0))
+        val yes = By.pkg("com.android.credentialmanager").text(Pattern.compile("Continue|Create|Sign in|Save"))
+        assertTrue("No button on Android's sheet", sees(yes))
+        picture(picture)
+        find(yes).click()
+    }
+
+    fun openForm(name: String, address: String? = null) {
+        // A new task, emptied first.
+        val said = shell(
+            "am start -W -f 0x10008000 -n ${context.packageName}.test/org.kysecurity.vault.forms.$name" +
+                address?.let { " --es address $it" }.orEmpty(),
+        )
+        assertTrue("The form did not start: $said", "Status: ok" in said)
+        find(By.text("Nobody is signed in"))
+    }
+
+    fun fillFrom(field: String) {
+        device.wait(Until.findObjects(By.clazz("android.widget.EditText")), WAIT)[if (field == "Name") 0 else 1].click()
+        find(By.text("Fill in with Krotri Vault")).click()
+        pinIfAsked()
+    }
+
+    fun signedIn(name: String) {
+        find(By.pkg("${context.packageName}.test").depth(0))
+        find(By.text("Sign in")).click()
+        find(By.text("Signed in as $name"))
+    }
 
     val question = By.pkg("com.android.systemui").clazz("android.widget.EditText")
 
     companion object {
-        const val WAIT = 20_000L
+        private val OURS = InstrumentationRegistry.getInstrumentation().run { listOf(targetContext.packageName, context.packageName) }
+        const val FILES = "com.google.android.documentsui"
+
+        /** Milliseconds; a slow phone may need more than an emulator. */
+        val WAIT = InstrumentationRegistry.getArguments().getString("wait")?.toLong() ?: 20_000L
     }
 }
