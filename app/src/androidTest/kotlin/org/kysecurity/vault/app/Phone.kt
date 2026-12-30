@@ -90,7 +90,9 @@ class Phone : TestWatcher() {
             var before = words()
             var same = 0
             for (step in 1..12) {
-                val page = device.findObject(By.pkg(context.packageName).scrollable(true)) ?: return find(what)
+                // A page can hold a row that scrolls sideways, and either may be found first.
+                val page = device.findObjects(By.pkg(context.packageName).scrollable(true)).maxByOrNull { it.visibleBounds.height() }
+                    ?: return find(what)
                 page.setGestureMargin(page.visibleBounds.height() / 5)
                 // What it answers about the end of the page comes from the reports that Compose does not send.
                 page.scroll(direction, 0.6f)

@@ -9,6 +9,7 @@ on:
     paths:
       - 'scripts/phone-try**'
       - '.github/workflows/phone-try.yml'
+      - 'app/src/androidTest/**/Phone.kt'
       - 'app/src/androidTest/**/PhoneTry.kt'
 
 permissions:
