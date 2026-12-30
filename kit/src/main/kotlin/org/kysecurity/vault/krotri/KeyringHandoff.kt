@@ -23,7 +23,7 @@ data class HostedVault(val host: String, val issuer: String) {
 
     companion object {
         const val CALLBACK_PATH = "/auth/android/callback"
-        internal const val CLIENT_ID = "kyvault-client"
+        internal const val CLIENT_ID = "kyvault"
     }
 }
 

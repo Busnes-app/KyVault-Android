@@ -65,7 +65,7 @@ class KrotriTests {
         var start: JSON = JSON.Null
         fun binding(user: String, nonce: String) = JSON.of(
             "handoff_expected" to JSON.Bool(true), "issuer" to JSON.Text(vault.issuer), "org_id" to JSON.Text("org-1"),
-            "user_id" to JSON.Text(user), "client_id" to JSON.Text("kyvault-client"),
+            "user_id" to JSON.Text(user), "client_id" to JSON.Text("kyvault"),
             "redirect_uri" to JSON.Text(vault.redirectURI), "code" to JSON.Text("krotri-code"),
             "nonce" to JSON.Text(nonce), "keyring_pk" to start["keyring_pk"]!!, "delivered" to JSON.Bool(trick != Trick.NO_KEY),
         )
@@ -76,7 +76,7 @@ class KrotriTests {
                     start = body
                     assertEquals("android", body["platform"]?.string)
                     val issuer = if (trick == Trick.OTHER_AUTHORIZE_HOST) "https://id.other.test" else vault.issuer
-                    val address = "$issuer/oauth/authorize?response_type=code&client_id=kyvault-client&nonce=n1" +
+                    val address = "$issuer/oauth/authorize?response_type=code&client_id=kyvault&nonce=n1" +
                         "&redirect_uri=" + URLEncoder.encode(vault.redirectURI, Charsets.UTF_8) +
                         "&state=${body["state"]!!.string}&code_challenge=${body["code_challenge"]!!.string}" +
                         "&code_challenge_method=S256&keyring_pk=${body["keyring_pk"]!!.string}"

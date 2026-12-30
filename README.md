@@ -20,7 +20,7 @@ A password manager for Krotri accounts and for your own Vaultwarden-compatible s
 
 Still missing: adding and removing attached files. Encrypted files can't be imported.
 
-Sign-in with a Krotri account has not been tried against a live server. Nothing has been tried on a real phone.
+Sign-in with a Krotri account has not been tried with a real account. On a real phone (Android 14) the app has been tried with a test server, but not passkeys, fingerprint or face, or Chrome.
 
 Developers: see [AGENTS.md](AGENTS.md) for the layout, the build and the rules.
 
