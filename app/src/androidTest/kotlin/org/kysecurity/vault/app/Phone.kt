@@ -2,6 +2,7 @@ package org.kysecurity.vault.app
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -125,13 +126,19 @@ class Phone : TestWatcher() {
     fun tap(text: String) = tap(By.text(text))
     fun type(tag: String, text: String) = steady { reach(By.res(tag)).text = text }
 
+    /** Just past the edge of its page a line is still listed, but without the words in it. */
+    private fun isScrolledAway(thing: UiObject2): Boolean {
+        val page = generateSequence(thing.parent) { it.parent }.firstOrNull { it.isScrollable } ?: return false
+        return !Rect.intersects(page.visibleBounds, thing.visibleBounds)
+    }
+
     /** TalkBack can only name what has words: every button, line and field on screen must have some. */
     fun everythingHasWords() = steady {
         device.waitForIdle()
         val words = Pattern.compile(".*\\S.*", Pattern.DOTALL)
         val silent = device.findObjects(By.pkg(context.packageName).clickable(true)).filterNot {
             !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank() || !it.hint.isNullOrBlank() ||
-                it.hasObject(By.text(words)) || it.hasObject(By.desc(words))
+                it.hasObject(By.text(words)) || it.hasObject(By.desc(words)) || isScrolledAway(it)
         }
         assertTrue("Without words: ${silent.map { "${it.className} ${it.visibleBounds}" }}", silent.isEmpty())
     }
