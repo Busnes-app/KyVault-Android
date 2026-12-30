@@ -57,6 +57,8 @@ android {
         create("staging") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".staging"
+            // Signed by hand with the certificate that the staging servers know.
+            signingConfig = null
             matchingFallbacks += "debug"
             buildConfigField("boolean", "IS_STAGING", "true")
             manifestPlaceholders["callbackHost"] = "vault.staging.krotri.app"

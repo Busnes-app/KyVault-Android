@@ -16,6 +16,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -40,7 +41,15 @@ fun KrotriButton(model: AppModel) {
         if (model.isSigningIn) "Continue in the browser" else "Sign in with Krotri", isBusy = model.isSigningIn,
         onClick = model::signInWithKrotri,
     )
-    if (model.isSigningIn) TextButton(model::cancelSignIn) { Text("Cancel") }
+    if (model.isSigningIn) {
+        // The app can't see how far the page got.
+        Text(
+            "If the page asks for a passkey that this phone can't use, choose another way to sign in there. " +
+                "If there is none, cancel here and sign in on a device that has your passkey.",
+            color = LocalPalette.current.secondary, textAlign = TextAlign.Center,
+        )
+        TextButton(model::cancelSignIn) { Text("Cancel") }
+    }
 }
 
 /** For a sign-in that the server ended or this phone lost. The vault on this phone stays until the same person has signed in again. */
