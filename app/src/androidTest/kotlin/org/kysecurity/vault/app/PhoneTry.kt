@@ -145,31 +145,35 @@ class PhoneTry {
     }
 
     /** The page opens over the test, in a tab that goes away with it: nothing stays behind in the person's browser. */
-    @Test fun g_fillInFirefox() {
-        val firefox = "org.mozilla.firefox"
-        val tab = CustomTabsIntent.Builder().setShowTitle(true).build().intent.setPackage(firefox)
+    @Test fun g_fillInFirefox() = fillInBrowser("org.mozilla.firefox", "firefox")
+
+    /** Chrome needs "Autofill using another service" turned on in Chrome settings. */
+    @Test fun g2_fillInChrome() = fillInBrowser("com.android.chrome", "chrome")
+
+    private fun fillInBrowser(browser: String, label: String) {
+        val tab = CustomTabsIntent.Builder().setShowTitle(true).build().intent.setPackage(browser)
         phone.context.startActivity(tab.setData(Uri.parse(argument("page"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        phone.find(By.pkg(firefox).textContains("Nobody is signed in"), Phone.WAIT * 2)
+        phone.find(By.pkg(browser).textContains("Nobody is signed in"), Phone.WAIT * 2)
         try {
-            val fields = By.pkg(firefox).clazz("android.widget.EditText")
+            val fields = By.pkg(browser).clazz("android.widget.EditText")
             phone.device.wait(Until.findObjects(fields), Phone.WAIT).first().click()
             phone.find(By.text("Fill in with Krotri Vault"))
-            phone.picture("firefox-line")
+            phone.picture("$label-line")
             phone.find(By.text("Fill in with Krotri Vault")).click()
             phone.pinIfAsked()
-            phone.find(By.pkg(firefox).depth(0))
+            phone.find(By.pkg(browser).depth(0))
             phone.closeKeyboard()
-            phone.find(By.pkg(firefox).text("Sign in")).click()
-            phone.find(By.pkg(firefox).textContains("Signed in as local-person"))
-            phone.picture("firefox-filled")
+            phone.find(By.pkg(browser).text("Sign in")).click()
+            phone.find(By.pkg(browser).textContains("Signed in as local-person"))
+            phone.picture("$label-filled")
         } finally {
             // The first may only close the keyboard.
             repeat(3) {
-                if (phone.device.currentPackageName == firefox) phone.device.pressBack()
+                if (phone.device.currentPackageName == browser) phone.device.pressBack()
                 SystemClock.sleep(1000)
             }
         }
-        assertTrue("Firefox is still in front", phone.device.currentPackageName != firefox)
+        assertTrue("$browser is still in front", phone.device.currentPackageName != browser)
     }
 
     @Test fun h_passkeys() {
@@ -192,7 +196,7 @@ class PhoneTry {
         phone.openForm("PasskeyForm", "https://form.example.test.other.example")
         phone.find(By.text("Use a passkey")).click()
         // Android may offer another device by itself. Nothing of this vault may be among that.
-        val sheet = By.pkg("com.android.credentialmanager").depth(0)
+        val sheet = By.pkg(Phone.CREDENTIAL_SHEET).depth(0)
         val refused = By.textStartsWith("Not signed in")
         assertTrue("No answer", phone.device.wait({ it.hasObject(refused) || it.hasObject(sheet) }, Phone.WAIT))
         if (phone.sees(refused, 1000)) return
