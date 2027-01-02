@@ -3,12 +3,19 @@ package org.kysecurity.vault.model
 import java.net.URI
 import org.kysecurity.vault.account.VaultError
 import org.kysecurity.vault.crypto.CryptoError
+import org.kysecurity.vault.crypto.EncString
+import org.kysecurity.vault.crypto.HKDF
+import org.kysecurity.vault.crypto.KDF
+import org.kysecurity.vault.crypto.VaultKey
+import org.kysecurity.vault.crypto.derive
+import org.kysecurity.vault.crypto.utf8
 import org.kysecurity.vault.crypto.utf8Text
 
 /**
- * Items in a file nobody has encrypted, to bring them here from another password manager. The JSON form is the one described
- * at https://bitwarden.com/help/condition-bitwarden-import/, which many of them write. Tables (CSV) are read by the column
- * names of the common browsers and password managers. The app reads such files and never writes one.
+ * Items in a file, to bring them here from another password manager or browser. Plain and encrypted JSON files follow the
+ * form described at https://bitwarden.com/help/condition-bitwarden-import/ and https://bitwarden.com/help/encrypted-export/.
+ * Tables (CSV) are read by the column names of the common browsers and password managers. The app reads such files and never
+ * writes one.
  */
 class VaultFile(
     val entries: List<Entry>,
@@ -22,24 +29,85 @@ class VaultFile(
         override fun toString() = "Entry"
     }
 
+    /** Result of inspecting a chosen import file before adding its items. */
+    sealed interface Opened {
+        class Ready(val file: VaultFile) : Opened {
+            override fun toString() = "Ready"
+        }
+
+        class NeedsPassword(val locked: LockedVaultFile) : Opened {
+            override fun toString() = "NeedsPassword"
+        }
+    }
+
     override fun toString() = "VaultFile"
 
     companion object {
         const val SIZE_LIMIT = 20 * 1024 * 1024
 
+        /** Reads an unencrypted JSON or CSV file. Refuses encrypted files. */
         fun read(file: ByteArray): VaultFile {
-            val text = try { file.utf8Text() } catch (_: CryptoError) { throw unknown() }.removePrefix("\uFEFF")
-            val read = if (text.trimStart().startsWith("{")) readJSON(text) else readTable(text)
+            val text = decode(file)
+            val read = if (text.trimStart().startsWith("{")) readJSON(parseJSON(text)) else readTable(text)
             if (read.entries.isEmpty() && read.left == 0) throw VaultError.Refused("There is nothing in this file.")
             return read
         }
 
-        private fun unknown() = VaultError.Refused(
-            "This file can't be read. Choose a JSON or CSV file with passwords that is not encrypted.",
+        /**
+         * Reads a plain JSON/CSV file or recognizes a password-protected encrypted JSON file. Account-restricted encrypted
+         * files need [Vault.readFile].
+         */
+        fun inspect(file: ByteArray): Opened {
+            val text = decode(file)
+            if (text.trimStart().startsWith("{")) {
+                val json = parseJSON(text)
+                if (json["encrypted"]?.bool == true) {
+                    if (json["passwordProtected"]?.bool == true) return Opened.NeedsPassword(parseLocked(json))
+                    throw VaultError.Refused("This file was encrypted for a specific account and can't be opened here.")
+                }
+                val read = readJSON(json)
+                if (read.entries.isEmpty() && read.left == 0) throw VaultError.Refused("There is nothing in this file.")
+                return Opened.Ready(read)
+            }
+            val read = readTable(text)
+            if (read.entries.isEmpty() && read.left == 0) throw VaultError.Refused("There is nothing in this file.")
+            return Opened.Ready(read)
+        }
+
+        internal fun decode(file: ByteArray): String =
+            try { file.utf8Text() } catch (_: CryptoError) { throw unknown() }.removePrefix("\uFEFF")
+
+        internal fun parseJSON(text: String): JSON = try { JSON.parse(text) } catch (_: CryptoError) { throw unknown() }
+
+        internal fun unknown() = VaultError.Refused(
+            "This file can't be read. Choose a JSON or CSV file with passwords.",
         )
 
-        private fun readJSON(text: String): VaultFile {
-            val file = try { JSON.parse(text) } catch (_: CryptoError) { throw unknown() }
+        internal fun parseLocked(file: JSON): LockedVaultFile {
+            val salt = file["salt"]?.string?.takeIf(String::isNotEmpty) ?: throw unknown()
+            val data = file["data"]?.string?.takeIf(String::isNotEmpty) ?: throw unknown()
+            val validation = file["encKeyValidation_DO_NOT_EDIT"]?.string?.takeIf(String::isNotEmpty)
+            val iterations = file["kdfIterations"]?.int ?: throw unknown()
+            val kdf = when (file["kdfType"]?.int) {
+                0 -> KDF.PBKDF2(iterations)
+                1 -> KDF.Argon2id(
+                    iterations,
+                    file["kdfMemory"]?.int ?: throw unknown(),
+                    file["kdfParallelism"]?.int ?: throw unknown(),
+                )
+                else -> throw VaultError.Refused("This encrypted file uses settings this app does not know.")
+            }
+            if (!kdf.isAcceptable) throw VaultError.Refused("This encrypted file uses settings this app does not accept.")
+            return LockedVaultFile(salt, kdf, validation, data)
+        }
+
+        internal fun readUnencryptedJSON(text: String): VaultFile {
+            val file = parseJSON(text.removePrefix("\uFEFF"))
+            if (file["encrypted"]?.bool == true) throw unknown()
+            return readJSON(file)
+        }
+
+        private fun readJSON(file: JSON): VaultFile {
             val items = file["items"]?.array ?: throw unknown()
             if (file["encrypted"]?.bool == true) throw unknown()
             val folders = file["folders"]?.array.orEmpty().associate { it["id"]?.string to it["name"]?.string }
@@ -128,6 +196,37 @@ class VaultFile(
             return rows
         }
     }
+}
+
+/** A password-protected encrypted JSON export waiting for its password. */
+class LockedVaultFile internal constructor(
+    private val salt: String,
+    private val kdf: KDF,
+    private val validation: String?,
+    private val data: String,
+) {
+    /** Opens the file with [password], or throws [VaultError.WrongFilePassword] when it does not fit. */
+    fun open(password: String): VaultFile {
+        val master = try { kdf.derive(password.utf8, salt.utf8) } catch (_: CryptoError) {
+            throw VaultError.Refused("This encrypted file uses settings this app does not accept.")
+        }
+        val key = VaultKey.AesHmac(HKDF.expand(master, "enc".utf8), HKDF.expand(master, "mac".utf8))
+        if (validation != null) {
+            try { EncString.decryptText(validation, key) } catch (error: CryptoError) {
+                if (error.reason == CryptoError.Reason.WRONG_KEY) throw VaultError.WrongFilePassword
+                throw VaultError.Refused("This encrypted file can't be read.")
+            }
+        }
+        val plain = try { EncString.decryptText(data, key) } catch (error: CryptoError) {
+            if (error.reason == CryptoError.Reason.WRONG_KEY) throw VaultError.WrongFilePassword
+            throw VaultError.Refused("This encrypted file can't be read.")
+        }
+        val read = VaultFile.readUnencryptedJSON(plain)
+        if (read.entries.isEmpty() && read.left == 0) throw VaultError.Refused("There is nothing in this file.")
+        return read
+    }
+
+    override fun toString() = "LockedVaultFile"
 }
 
 /** By itself: without its place in the item it was read from, and without what was there before. */

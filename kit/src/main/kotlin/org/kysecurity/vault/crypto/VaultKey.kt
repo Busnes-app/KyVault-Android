@@ -60,8 +60,8 @@ sealed class VaultKey {
             return Cose(algorithm, id, key)
         }
 
-        /** A new key for one item. */
-        internal fun newItemKey(): VaultKey = AesHmac(randomBytes(32), randomBytes(32))
+        /** A new key for one item or attached file. */
+        internal fun newItemKey(): AesHmac = AesHmac(randomBytes(32), randomBytes(32))
     }
 }
 

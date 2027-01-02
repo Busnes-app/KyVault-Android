@@ -2,6 +2,7 @@ package org.kysecurity.vault.account
 
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -21,6 +22,11 @@ import okio.BufferedSink
 import okio.BufferedSource
 import org.kysecurity.vault.model.JSON
 
+/** A body written piece by piece, so a large upload does not sit in memory. */
+class StreamBody(val length: Long, val write: (OutputStream) -> Unit) {
+    override fun toString() = "StreamBody"
+}
+
 /** Holds tokens and hashes: it has no text form, so it can't end up in a log. */
 class HTTPRequest(
     val method: String,
@@ -32,13 +38,17 @@ class HTTPRequest(
     val maxReply: Long = Long.MAX_VALUE,
     /** The answer is encrypted, so it may pass through a file on its way into the memory. */
     val isSealed: Boolean = false,
+    val stream: StreamBody? = null,
 ) {
-    fun header(name: String, value: String) = HTTPRequest(method, url, headers + (name to value), body, timeoutSeconds, maxReply, isSealed)
+    fun header(name: String, value: String) = HTTPRequest(method, url, headers + (name to value), body, timeoutSeconds, maxReply, isSealed, stream)
 
     fun body(type: String, body: ByteArray) =
-        HTTPRequest(method, url, headers + ("Content-Type" to type), body, timeoutSeconds, maxReply, isSealed)
+        HTTPRequest(method, url, headers + ("Content-Type" to type), body, timeoutSeconds, maxReply, isSealed, null)
 
-    fun timeout(seconds: Long) = HTTPRequest(method, url, headers, body, seconds, maxReply, isSealed)
+    fun body(type: String, stream: StreamBody) =
+        HTTPRequest(method, url, headers + ("Content-Type" to type), null, timeoutSeconds, maxReply, isSealed, stream)
+
+    fun timeout(seconds: Long) = HTTPRequest(method, url, headers, body, seconds, maxReply, isSealed, stream)
 
     override fun toString() = "HTTPRequest"
 }
@@ -67,7 +77,9 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
         .build()
 
     suspend fun send(request: HTTPRequest): HTTPReply {
-        val body = request.body?.let(::Once) ?: if (request.method in setOf("POST", "PUT")) Once(ByteArray(0)) else null
+        val body = request.stream?.let(::StreamOnce)
+            ?: request.body?.let(::Once)
+            ?: if (request.method in setOf("POST", "PUT")) Once(ByteArray(0)) else null
         val call = try {
             val built = Request.Builder().url(request.url).method(request.method, body)
                 .apply { request.headers.forEach(::header) }.build()
@@ -151,5 +163,12 @@ class HTTPClient(private val maxBody: Long = 100L * 1024 * 1024, client: OkHttpC
         override fun contentLength() = data.size.toLong()
         override fun isOneShot() = true
         override fun writeTo(sink: BufferedSink) { sink.write(data) }
+    }
+
+    private class StreamOnce(private val stream: StreamBody) : RequestBody() {
+        override fun contentType(): MediaType? = null
+        override fun contentLength() = stream.length
+        override fun isOneShot() = true
+        override fun writeTo(sink: BufferedSink) { stream.write(sink.outputStream()) }
     }
 }

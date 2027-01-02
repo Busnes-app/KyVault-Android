@@ -222,15 +222,27 @@ class ServerTests {
             assertEquals(listOf(passkey), it.passkeys("mail.example.test").map { kept -> kept.copy(source = null) })
         }
 
-        // A file opens, and stays with the login when it is edited.
+        // A file attaches, opens, stays with the login when it is edited, and can be removed.
         val content = randomBytes(70_000)
-        val fileID = person.attach(made.id, "Ticket ä.pdf", content)
-        change { with("username", "ada.m") }
-        person.vault().let { vault ->
-            val item = vault.items.single { it.id == made.id }
-            assertEquals(listOf("Ticket ä.pdf"), item.files.map { it.name })
-            assertEquals(fileID, item.files.single().id)
-            assertArrayEquals(content, vault.open(item.files.single(), item, person.api.attachment(item.id, fileID)))
+        val temp = File.createTempFile("attach-test", ".sealed")
+        try {
+            val withItem = person.vault()
+            val target = withItem.items.single { it.id == made.id }
+            val meta = withItem.sealAttachment(target, "Ticket ä.pdf", content.inputStream(), temp)
+            val attachedAnswer = person.api.attachFile(made.id, meta, temp)
+            val fileID = withItem.replacing(attachedAnswer).second.files.single().id
+            change { with("username", "ada.m") }
+            person.vault().let { vault ->
+                val item = vault.items.single { it.id == made.id }
+                assertEquals(listOf("Ticket ä.pdf"), item.files.map { it.name })
+                assertEquals(fileID, item.files.single().id)
+                assertArrayEquals(content, vault.open(item.files.single(), item, person.api.attachment(item.id, fileID)))
+            }
+            val removed = person.api.deleteAttachment(made.id, fileID)
+            assertNotNull(removed)
+            assertTrue(person.vault().items.single { it.id == made.id }.files.isEmpty())
+        } finally {
+            temp.delete()
         }
 
         suspend fun kept() = person.vault().items.single { it.id == made.id }

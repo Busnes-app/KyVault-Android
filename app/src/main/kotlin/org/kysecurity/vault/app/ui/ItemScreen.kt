@@ -7,6 +7,7 @@ import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Delete
@@ -140,7 +142,8 @@ fun ItemScreen(model: AppModel, navigator: Navigator, page: Route.Item) {
             Group { Line { Text("This phone can't read this item. Open it in the web vault.", color = LocalPalette.current.secondary) } }
         } else if (!isOpen) item { CheckFirst(model, page) }
         else details(item, content, model, showsHistory) { showsHistory = it }
-        if (isOpen && item.files.isNotEmpty()) item { Files(model, item) }
+        val canEditFiles = !item.isDeleted && item.canEdit && content != null
+        if (isOpen && (item.files.isNotEmpty() || canEditFiles)) item { Files(model, item, canEditFiles) }
         item { Facts(item) }
     }
 
@@ -256,12 +259,16 @@ private fun Facts(item: VaultItem) {
 
 /** A file is written to a place the person chooses, and opened from there. No readable copy stays in this app. */
 @Composable
-private fun Files(model: AppModel, item: VaultItem) {
+private fun Files(model: AppModel, item: VaultItem, canEditFiles: Boolean) {
     val context = LocalContext.current
     var wanted by remember { mutableStateOf<VaultAttachment?>(null) }
     var isBusy by remember { mutableStateOf(false) }
+    var isAttaching by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<VaultAttachment?>(null) }
+    var asksToRemove by remember { mutableStateOf<VaultAttachment?>(null) }
     var saved by remember { mutableStateOf<Uri?>(null) }
     var warns by remember { mutableStateOf(false) }
+    val busy = isBusy || isAttaching || removing != null
     val create = rememberLauncherForActivityResult(CreateDocument("*/*")) { place ->
         val file = wanted
         if (place != null && file != null) model.scope.launch {
@@ -270,10 +277,17 @@ private fun Files(model: AppModel, item: VaultItem) {
             isBusy = false
         }
     }
+    val pick = rememberLauncherForActivityResult(OpenDocument()) { chosen ->
+        if (chosen != null) model.scope.launch {
+            isAttaching = true
+            model.tell(model.attach(item, chosen), "File attached")
+            isAttaching = false
+        }
+    }
     Group("Files") {
         for (file in item.files) {
             val name = file.name
-            Line(Modifier.tagged("file"), if (name == null || isBusy) null else ({
+            Line(Modifier.tagged("file"), if (name == null || busy) null else ({
                 if ((file.size ?: 0) > VaultAttachment.SIZE_LIMIT) model.problem = "This file is too large for the app. Open it in the web vault."
                 else { wanted = file; warns = true }
             })) {
@@ -287,8 +301,22 @@ private fun Files(model: AppModel, item: VaultItem) {
                         )
                     }
                 }
-                if (isBusy && wanted == file) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else if (name != null) Icon(Icons.Rounded.Download, "Save", tint = LocalPalette.current.secondary)
+                if ((isBusy && wanted == file) || removing == file) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    if (name != null) Icon(Icons.Rounded.Download, "Save", tint = LocalPalette.current.secondary)
+                    if (canEditFiles) IconButton({ asksToRemove = file }, enabled = !busy) {
+                        Icon(Icons.Rounded.Delete, "Remove ${name ?: "file"}", tint = LocalPalette.current.danger)
+                    }
+                }
+            }
+        }
+        if (canEditFiles) {
+            if (isAttaching) Line {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text("Attaching file", Modifier.weight(1f))
+            } else ActionLine("Attach a file", Icons.Rounded.Add, Modifier.tagged("attach-file")) {
+                if (!busy) model.chooseFile { pick.launch(arrayOf("*/*")) }
             }
         }
     }
@@ -297,6 +325,16 @@ private fun Files(model: AppModel, item: VaultItem) {
     ) {
         val name = wanted?.name.orEmpty().map { if (it == '/' || it.isISOControl()) '_' else it }.joinToString("")
         model.chooseFile { create.launch(name) }
+    }
+    asksToRemove?.let { file ->
+        val label = file.name?.let { "“$it”" } ?: "this file"
+        Question("Remove $label?", "The file will be deleted from this item.", "Remove", { asksToRemove = null }) {
+            model.scope.launch {
+                removing = file
+                model.tell(model.removeAttachment(item, file), "File removed")
+                removing = null
+            }
+        }
     }
     saved?.let { place ->
         Question("File saved", "It is not encrypted there. Delete it when you don't need it any more.", "Open", { saved = null }, "Done") {
