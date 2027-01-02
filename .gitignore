@@ -8,6 +8,7 @@ build/
 captures/
 *.hprof
 *.jks
+*.p12
 *.keystore
 keystore.properties
 .DS_Store

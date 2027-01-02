@@ -65,3 +65,8 @@ Its pictures are in the `walkthrough` artifact of the CI run.
 `gradle/verification-metadata.xml` holds a checksum for every library and build tool. After changing a version run
 `./gradlew --write-verification-metadata sha256 <the tasks CI runs>` on your own machine and commit the result. Never add that
 flag in CI: it has to fail on a file nobody recorded.
+
+Signed release builds are produced by `.github/workflows/release.yml` on `v*` tags from a CI-passing `main` commit in the
+protected `release` environment (using `KYVAULT_KEYSTORE_BASE64`, `KYVAULT_STORE_PASSWORD`, `KYVAULT_KEY_ALIAS`,
+`KYVAULT_KEY_PASSWORD`, and optional `PLAY_SERVICE_ACCOUNT_JSON`). Locally, setting `KYVAULT_KEYSTORE` and the same three
+variables signs `:app:assembleRelease` and `:app:bundleRelease`; without them, release builds stay unsigned.
