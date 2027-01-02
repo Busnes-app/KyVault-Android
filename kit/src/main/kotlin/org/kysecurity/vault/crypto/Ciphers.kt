@@ -19,6 +19,8 @@ internal object AES {
     fun sealCBC(plain: ByteArray, key: ByteArray, iv: ByteArray): ByteArray =
         cbc(Cipher.ENCRYPT_MODE, key, iv).doFinal(plain)
 
+    fun cbcEncrypt(key: ByteArray, iv: ByteArray): Cipher = cbc(Cipher.ENCRYPT_MODE, key, iv)
+
     fun openCBC(sealed: ByteArray, key: ByteArray, iv: ByteArray): ByteArray = try {
         cbc(Cipher.DECRYPT_MODE, key, iv).doFinal(sealed)
     } catch (_: GeneralSecurityException) {

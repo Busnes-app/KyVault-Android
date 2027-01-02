@@ -174,8 +174,8 @@ class Phone : TestWatcher() {
 
     /** Android's own sheet, with one thing to choose from. */
     fun android(picture: String) {
-        find(By.pkg("com.android.credentialmanager").depth(0))
-        val yes = By.pkg("com.android.credentialmanager").text(Pattern.compile("Continue|Create|Sign in|Save"))
+        find(By.pkg(CREDENTIAL_SHEET).depth(0))
+        val yes = By.pkg(CREDENTIAL_SHEET).text(Pattern.compile("Continue|Create|Sign in|Save"))
         assertTrue("No button on Android's sheet", sees(yes))
         picture(picture)
         find(yes).click()
@@ -218,6 +218,7 @@ class Phone : TestWatcher() {
     companion object {
         private val OURS = InstrumentationRegistry.getInstrumentation().run { listOf(targetContext.packageName, context.packageName) }
         const val FILES = "com.google.android.documentsui"
+        val CREDENTIAL_SHEET: Pattern = Pattern.compile("com\\.android\\.credentialmanager|com\\.google\\.android\\.gms")
 
         /** Milliseconds; a slow phone may need more than an emulator. */
         val WAIT = InstrumentationRegistry.getArguments().getString("wait")?.toLong() ?: 20_000L

@@ -1,9 +1,13 @@
 package org.kysecurity.vault.crypto
 
+import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import org.kysecurity.vault.account.VaultError
 
 /** What a decrypted value is, which the newer format writes into the authenticated header. */
 internal enum class SealedContent(val type: String) {
@@ -73,6 +77,57 @@ internal object EncString {
 /** An attached file as the server keeps it: a byte for the kind (2), the IV, the HMAC-SHA256 over IV and data, the data (AES-256-CBC). */
 internal object SealedFile {
     private const val HEAD = 1 + 16 + 32
+    private const val PIECE = 64 * 1024
+
+    fun seal(plain: ByteArray, key: VaultKey.AesHmac): ByteArray {
+        val iv = randomBytes(16)
+        val body = AES.sealCBC(plain, key.encryption, iv)
+        return byteArrayOf(2) + iv + hmacSHA256(key.mac, iv + body) + body
+    }
+
+    /** Streams [from] into [to] without holding the file in memory. Returns the encrypted size in bytes. */
+    fun seal(from: InputStream, key: VaultKey.AesHmac, to: File, limit: Long): Long {
+        if (HEAD + 16 > limit) throw VaultError.Refused("This file is too large for the app.")
+        val iv = randomBytes(16)
+        val cipher = AES.cbcEncrypt(key.encryption, iv)
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(key.mac, "HmacSHA256"))
+            update(iv)
+        }
+        val piece = ByteArray(PIECE)
+        var plainBytes = 0L
+        var sealedBytes = HEAD.toLong()
+        RandomAccessFile(to, "rw").use { out ->
+            out.setLength(0)
+            out.write(ByteArray(HEAD))
+            while (true) {
+                val count = from.read(piece)
+                if (count < 0) break
+                plainBytes += count
+                if (HEAD + ((plainBytes / 16) + 1) * 16 > limit) {
+                    throw VaultError.Refused("This file is too large for the app.")
+                }
+                cipher.update(piece, 0, count)?.let { chunk ->
+                    if (chunk.isNotEmpty()) {
+                        mac.update(chunk)
+                        out.write(chunk)
+                        sealedBytes += chunk.size
+                    }
+                }
+            }
+            val end = cipher.doFinal()
+            if (end.isNotEmpty()) {
+                mac.update(end)
+                out.write(end)
+                sealedBytes += end.size
+            }
+            out.seek(0)
+            out.write(2)
+            out.write(iv)
+            out.write(mac.doFinal())
+        }
+        return sealedBytes
+    }
 
     /** Works on [data] where it lies: a second copy of a large file could be more than a phone has. */
     fun open(data: ByteArray, key: VaultKey, to: OutputStream) {

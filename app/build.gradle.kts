@@ -16,6 +16,20 @@ val allowedExportedComponents = setOf(
     "androidx.profileinstaller.ProfileInstallReceiver",
 )
 
+fun signingValue(env: String): String? =
+    providers.environmentVariable(env).orNull?.takeIf(String::isNotBlank)
+        ?: providers.gradleProperty(env).orNull?.takeIf(String::isNotBlank)
+
+val signingMaterial: Map<String, String>? = run {
+    val store = signingValue("KYVAULT_KEYSTORE")
+    val storePassword = signingValue("KYVAULT_STORE_PASSWORD")
+    val alias = signingValue("KYVAULT_KEY_ALIAS")
+    val keyPassword = signingValue("KYVAULT_KEY_PASSWORD")
+    if (store != null && storePassword != null && alias != null && keyPassword != null) {
+        mapOf("storeFile" to store, "storePassword" to storePassword, "keyAlias" to alias, "keyPassword" to keyPassword)
+    } else null
+}
+
 android {
     namespace = "org.kysecurity.vault.app"
     compileSdk {
@@ -46,6 +60,17 @@ android {
     // F-Droid rejects the block Google encrypts; Play reads it from the bundle.
     dependenciesInfo { includeInApk = false }
 
+    signingConfigs {
+        signingMaterial?.let { material ->
+            create("release") {
+                storeFile = file(material.getValue("storeFile"))
+                storePassword = material.getValue("storePassword")
+                keyAlias = material.getValue("keyAlias")
+                keyPassword = material.getValue("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             // For screenshots only: ./gradlew :app:assembleDebug -PallowScreenshots=true
@@ -67,6 +92,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (signingMaterial != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 

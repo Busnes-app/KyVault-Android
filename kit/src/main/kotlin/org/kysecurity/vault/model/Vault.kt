@@ -1,5 +1,7 @@
 package org.kysecurity.vault.model
 
+import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.text.Collator
 import java.text.Normalizer
@@ -115,6 +117,39 @@ class Vault private constructor(
         SealedFile.open(sealed, keys.file(cipher, entry), to)
     }
 
+    /**
+     * Encrypts [from] into [to] with a fresh file key and returns the JSON request that announces the file to the server.
+     * Refuses files larger than [VaultAttachment.SIZE_LIMIT] or items this person can't edit.
+     */
+    fun sealAttachment(item: VaultItem, name: String, from: InputStream, to: File, limit: Long = VaultAttachment.SIZE_LIMIT): ByteArray {
+        val cipher = raw[item.id] ?: throw CryptoError.malformed()
+        if (!item.canEdit || item.isDeleted) throw CryptoError.unsupported()
+        val fileKey = VaultKey.newItemKey()
+        val sealedSize = SealedFile.seal(from, fileKey, to, limit)
+        return attachmentRequest(cipher, name, sealedSize, fileKey)
+    }
+
+    /** In-memory form for small files and tests: returns `(metadata, sealedBytes)`. */
+    fun sealAttachment(item: VaultItem, name: String, plain: ByteArray, limit: Long = VaultAttachment.SIZE_LIMIT): Pair<ByteArray, ByteArray> {
+        val cipher = raw[item.id] ?: throw CryptoError.malformed()
+        if (!item.canEdit || item.isDeleted) throw CryptoError.unsupported()
+        val fileKey = VaultKey.newItemKey()
+        val sealed = SealedFile.seal(plain, fileKey)
+        if (sealed.size > limit) throw VaultError.Refused("This file is too large for the app.")
+        return attachmentRequest(cipher, name, sealed.size.toLong(), fileKey) to sealed
+    }
+
+    private fun attachmentRequest(cipher: JSON, name: String, sealedSize: Long, fileKey: VaultKey.AesHmac): ByteArray {
+        val itemKey = keys.item(cipher)
+        val cleanName = name.trim().ifEmpty { "file" }
+        return JSON.of(
+            "key" to JSON.Text(EncString.encrypt(fileKey.encoded, SealedContent.BYTES, itemKey)),
+            "fileName" to JSON.Text(EncString.encrypt(cleanName, itemKey)),
+            "fileSize" to JSON.Num(sealedSize),
+            "adminRequest" to JSON.Bool(false),
+        ).data
+    }
+
     /** What [draft] was begun on, so that a save still notices changes made since. Null for a new item, or when it is gone. */
     fun base(draft: Draft): VaultItem? = items.firstOrNull { it.id == draft.itemID }?.at(draft.revision)
 
@@ -183,6 +218,64 @@ class Vault private constructor(
         }
 
     fun folderRequest(name: String): ByteArray = JSON.of("name" to JSON.Text(EncString.encrypt(name, keys.user))).data
+
+    /**
+     * Reads an import file: plain JSON, CSV, password-protected encrypted JSON, or an account-restricted encrypted JSON
+     * encrypted for this account.
+     */
+    fun readFile(file: ByteArray): VaultFile.Opened {
+        val text = VaultFile.decode(file)
+        if (text.trimStart().startsWith("{")) {
+            val json = VaultFile.parseJSON(text)
+            if (json["encrypted"]?.bool == true) {
+                if (json["passwordProtected"]?.bool == true) return VaultFile.Opened.NeedsPassword(VaultFile.parseLocked(json))
+                return VaultFile.Opened.Ready(openAccountEncrypted(json))
+            }
+        }
+        return VaultFile.inspect(file)
+    }
+
+    private fun openAccountEncrypted(file: JSON): VaultFile {
+        val otherAccount = VaultError.Refused(
+            "This file was encrypted for another account and can't be opened here. Export it with a password instead.",
+        )
+        file["encKeyValidation_DO_NOT_EDIT"]?.string?.takeIf(String::isNotEmpty)?.let { validation ->
+            try { EncString.decryptText(validation, keys.user) } catch (error: CryptoError) {
+                if (error.reason == CryptoError.Reason.WRONG_KEY) throw otherAccount
+                throw VaultError.Refused("This encrypted file can't be read.")
+            }
+        }
+        val items = file["items"]?.array ?: throw VaultFile.unknown()
+        val folders = file["folders"]?.array.orEmpty().mapNotNull { folder ->
+            val id = folder["id"]?.string ?: return@mapNotNull null
+            val sealed = folder["name"]?.string ?: return@mapNotNull null
+            runCatching { EncString.decryptText(sealed, keys.user) }.getOrNull()?.let { id to it }
+        }.toMap()
+        var wrongKey = 0
+        val entries = items.mapNotNull { item ->
+            val kind = ItemKind.of(item["type"]?.int) ?: return@mapNotNull null
+            val content = try {
+                val key = keys.item(item)
+                val data = SealedItem.text(item, kind)
+                if (data == null) {
+                    if (item[kind.field] !is JSON.Obj) return@mapNotNull null
+                    readFields(item, kind) { EncString.decryptText(it, key) }
+                } else {
+                    readDocument(SealedItem.open(data, key), kind)
+                }
+            } catch (error: CryptoError) {
+                if (error.reason == CryptoError.Reason.WRONG_KEY) wrongKey += 1
+                return@mapNotNull null
+            }
+            VaultFile.Entry(
+                content.plain(), item["folderId"]?.string?.let(folders::get)?.ifBlank { null }, item["favorite"]?.bool == true,
+                item["reprompt"]?.int == 1, item["archivedDate"]?.string != null,
+            )
+        }
+        if (entries.isEmpty() && wrongKey > 0) throw otherAccount
+        if (entries.isEmpty() && items.isEmpty()) throw VaultError.Refused("There is nothing in this file.")
+        return VaultFile(entries, items.size - entries.size)
+    }
 
     override fun toString() = "Vault"
 

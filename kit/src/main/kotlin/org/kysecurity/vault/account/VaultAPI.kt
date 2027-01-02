@@ -1,16 +1,21 @@
 package org.kysecurity.vault.account
 
+import java.io.File
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.kysecurity.vault.crypto.hex
+import org.kysecurity.vault.crypto.randomBytes
 import org.kysecurity.vault.crypto.utf8
 import org.kysecurity.vault.model.JSON
 import org.kysecurity.vault.model.VaultAttachment
@@ -90,6 +95,85 @@ class VaultAPI(session: Session, private val transport: Transport, private val s
         val reply = transport(HTTPRequest("GET", place, timeoutSeconds = 600, maxReply = VaultAttachment.SIZE_LIMIT, isSealed = true))
         return if (reply.isSuccess) reply.body else throw if (reply.status >= 500 || reply.status == 429) VaultError.Busy
             else VaultError.Refused("The server did not hand over this file.")
+    }
+
+    /**
+     * Attaches an already-encrypted file [sealed] to [itemID] using [metadata] from [org.kysecurity.vault.model.Vault.sealAttachment].
+     * Returns the updated item JSON as the server keeps it. If the file upload fails after the server created the record,
+     * removes the unfinished record so no empty file stays behind.
+     */
+    suspend fun attachFile(itemID: String, metadata: ByteArray, sealed: File): ByteArray {
+        val cid = checked(itemID)
+        val entry = call("POST", "/api/ciphers/$cid/attachment/v2", metadata).json
+        val attachmentID = entry["attachmentId"]?.string?.takeIf(FILE_FORM::matches) ?: throw VaultError.NotAVault
+        val rawUrl = entry["url"]?.string ?: throw VaultError.NotAVault
+        val uploadType = entry["fileUploadType"]?.int ?: 0
+        try {
+            when (uploadType) {
+                0 -> uploadDirect(cid, attachmentID, rawUrl, sealed)
+                1 -> uploadPresigned(rawUrl, sealed)
+                else -> throw VaultError.NotAVault
+            }
+        } catch (error: Exception) {
+            withContext(NonCancellable) { runCatching { deleteAttachment(cid, attachmentID) } }
+            throw error
+        }
+        return entry["cipherResponse"]?.data ?: item(cid)
+    }
+
+    private suspend fun uploadDirect(cid: String, attachmentID: String, rawUrl: String, sealed: File) {
+        val parsed = runCatching { URI(rawUrl) }.getOrNull() ?: throw VaultError.NotAVault
+        if (parsed.scheme != null || parsed.host != null || parsed.rawFragment != null) throw VaultError.NotAVault
+        val expected = "/ciphers/$cid/attachment/$attachmentID"
+        val path = when (parsed.rawPath) {
+            expected -> "/api$expected"
+            "/api$expected" -> "/api$expected"
+            else -> throw VaultError.NotAVault
+        } + parsed.rawQuery?.let { "?$it" }.orEmpty()
+        val boundary = "vault-" + randomBytes(16).hex
+        val head = "--$boundary\r\nContent-Disposition: form-data; name=\"data\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8
+        val tail = "\r\n--$boundary--\r\n".utf8
+        val stream = StreamBody(head.size + sealed.length() + tail.size) { out ->
+            out.write(head)
+            sealed.inputStream().use { it.copyTo(out) }
+            out.write(tail)
+        }
+        val contentType = "multipart/form-data; boundary=$boundary"
+        if (session.expires < Instant.now().plusSeconds(60)) refresh(session.accessToken)
+        val token = session.accessToken
+        fun build(bearer: String) = request("POST", session.server.origin + path)
+            .header("Authorization", "Bearer $bearer").body(contentType, stream).timeout(600)
+        var reply = transport(build(token))
+        if (reply.status == 401) {
+            refresh(token)
+            reply = transport(build(session.accessToken))
+        }
+        if (!reply.isSuccess) throw when {
+            reply.status == 401 -> VaultError.SignInAgain
+            reply.status == 429 || reply.status >= 500 -> VaultError.Busy
+            else -> VaultError.Refused(reply.message ?: "The server did not accept this file.")
+        }
+    }
+
+    private suspend fun uploadPresigned(rawUrl: String, sealed: File) {
+        val parsed = runCatching { URI(rawUrl) }.getOrNull() ?: throw VaultError.NotAVault
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrEmpty()) throw VaultError.NotAVault
+        val stream = StreamBody(sealed.length()) { out -> sealed.inputStream().use { it.copyTo(out) } }
+        val reply = transport(
+            HTTPRequest("PUT", rawUrl, mapOf("x-ms-blob-type" to "BlockBlob"), timeoutSeconds = 600)
+                .body("application/octet-stream", stream),
+        )
+        if (!reply.isSuccess) throw when {
+            reply.status == 429 || reply.status >= 500 -> VaultError.Busy
+            else -> VaultError.Refused("The server did not accept this file.")
+        }
+    }
+
+    /** Removes an attached file from [itemID]. Returns the updated item JSON when the server sends it. */
+    suspend fun deleteAttachment(itemID: String, id: String): ByteArray? {
+        if (!FILE_FORM.matches(id)) throw VaultError.NotAVault
+        val reply = call("DELETE", "/api/ciphers/${checked(itemID)}/attachment/$id")
+        return reply.json["cipher"]?.data
     }
 
     /** The folder and the star are the person's own, so they change without the right to edit. */

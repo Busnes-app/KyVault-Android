@@ -5,7 +5,15 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.kysecurity.vault.account.VaultError
+import org.kysecurity.vault.crypto.EncString
+import org.kysecurity.vault.crypto.HKDF
+import org.kysecurity.vault.crypto.KDF
+import org.kysecurity.vault.crypto.VaultKey
+import org.kysecurity.vault.crypto.base64
 import org.kysecurity.vault.crypto.base64URL
+import org.kysecurity.vault.crypto.derive
+import org.kysecurity.vault.crypto.fromBase64
+import org.kysecurity.vault.crypto.randomBytes
 import org.kysecurity.vault.crypto.utf8
 import org.kysecurity.vault.model.CustomField
 import org.kysecurity.vault.model.ItemContent
@@ -112,5 +120,149 @@ class VaultFileTests {
         assertEquals("A", odd.entries.single().content.name)
         assertEquals(3, odd.left)
         for (value in listOf(odd, odd.entries.first())) assertFalse("A" in value.toString().removePrefix("VaultFile"))
+    }
+
+    @Test fun passwordProtectedEncryptedJSON() {
+        val entries = listOf(VaultFile.Entry(login, "Money", favorite = true, needsCheck = true, isArchived = true))
+        val plain = VaultFile(entries, 0).write().decodeToString()
+        fun sealExport(password: String, kdf: KDF, payload: String = plain): ByteArray {
+            val salt = randomBytes(16).base64
+            val master = kdf.derive(password.utf8, salt.utf8)
+            val key = VaultKey.AesHmac(HKDF.expand(master, "enc".utf8), HKDF.expand(master, "mac".utf8))
+            var body = JSON.of(
+                "encrypted" to JSON.Bool(true),
+                "passwordProtected" to JSON.Bool(true),
+                "salt" to JSON.Text(salt),
+                "encKeyValidation_DO_NOT_EDIT" to JSON.Text(EncString.encrypt("validation-guid", key)),
+                "data" to JSON.Text(EncString.encrypt(payload, key)),
+            )
+            body = when (kdf) {
+                is KDF.PBKDF2 -> body.with("kdfType", JSON.Num(0)).with("kdfIterations", JSON.Num(kdf.iterations.toLong()))
+                is KDF.Argon2id -> body.with("kdfType", JSON.Num(1)).with("kdfIterations", JSON.Num(kdf.iterations.toLong()))
+                    .with("kdfMemory", JSON.Num(kdf.memoryMiB.toLong())).with("kdfParallelism", JSON.Num(kdf.parallelism.toLong()))
+            }
+            return body.data
+        }
+
+        for (kdf in listOf(KDF.PBKDF2(100_000), KDF.Argon2id(2, 16, 1))) {
+            val file = sealExport("export-secret", kdf)
+            val opened = VaultFile.inspect(file)
+            assertTrue(opened is VaultFile.Opened.NeedsPassword)
+            val locked = (opened as VaultFile.Opened.NeedsPassword).locked
+            assertEquals("LockedVaultFile", locked.toString())
+            refuses(VaultError.WrongFilePassword) { locked.open("wrong-password") }
+            val decrypted = locked.open("export-secret")
+            assertEquals(0, decrypted.left)
+            assertEquals(login, decrypted.entries.single().content)
+            assertEquals("Money", decrypted.entries.single().folder)
+            assertTrue(decrypted.entries.single().favorite && decrypted.entries.single().needsCheck && decrypted.entries.single().isArchived)
+        }
+
+        // Rejects weak or unknown KDF settings and nested encrypted payloads.
+        for (bad in listOf(
+            """{"encrypted":true,"passwordProtected":true,"salt":"abc","kdfType":0,"kdfIterations":100,"data":"2.a|b|c"}""",
+            """{"encrypted":true,"passwordProtected":true,"salt":"abc","kdfType":1,"kdfIterations":1,"kdfMemory":1,"kdfParallelism":1,"data":"2.a|b|c"}""",
+            """{"encrypted":true,"passwordProtected":true,"salt":"abc","kdfType":9,"kdfIterations":600000,"data":"2.a|b|c"}""",
+            """{"encrypted":true,"passwordProtected":true,"salt":"","kdfType":0,"kdfIterations":600000,"data":"2.a|b|c"}""",
+        )) {
+            assertTrue(runCatching { VaultFile.inspect(bad.utf8) }.exceptionOrNull() is VaultError.Refused, bad)
+        }
+        val nested = sealExport("pw", KDF.PBKDF2(100_000), """{"encrypted":true,"items":[]}""")
+        val nestedLocked = (VaultFile.inspect(nested) as VaultFile.Opened.NeedsPassword).locked
+        assertTrue(runCatching { nestedLocked.open("pw") }.exceptionOrNull() is VaultError.Refused)
+    }
+
+    /** Black-box exports captured from a throwaway vaultwarden/server:1.38.0 web vault (PBKDF2, Argon2id, and account-restricted). */
+    @Test fun encryptedExportsFromAWebVault() {
+        val pbkdf2Export = """
+            {
+              "encrypted": true,
+              "passwordProtected": true,
+              "salt": "0+YM4YVm3Dqs4H0kyJnmiQ==",
+              "kdfType": 0,
+              "kdfIterations": 600000,
+              "encKeyValidation_DO_NOT_EDIT": "2.NLTudZbVMouUdgmNZdAeUA==|htzDxA2La/VL7dAr/AilQ5em9grvC5IWFsqMRUkWZ5h/q8fAdTNDHtZbKg3bW2DO|zT73cZL33Tr4dfscQ1AVY4nh1kFI/FsHOFo8NQb871A=",
+              "data": "2.pdkE2fN7mSy6Zl2o959V3g==|UJsMugvoulLwEYiGPUr5hejAwymCjrmoG7vg45AWSWNzMrm6By0HKwdgpTh5z8+9+bfQMpIRy0a0QETdy0C5ra1uFf3RRg93iMQP5+g7gLyuKZd0cO2ibqFg01ASvE56GDrliz3V8AtzkBnhJoUIf0MbXYFDrAmVnS8DH8j6gDgTd6ndWFzcsHxCv+G9QC8idVquh4PKUqx/eam+QSHswiWsMvCtqM67mg8QmsgPSk522uMIe9V4iaTRg7eLT8styaiVNXYWjpeOqLmgA5HN5ysJ1pnswZimqb9IsmV/cTp+6/ebfynw//TaaKxaTySwXZ4Yrbp3wPDDZAobPt53N2O+mU9+7r88HtQciNM1Emfedw3MVouPdXrKIpGYnr3b6/KeXrFEal1vR93IunAxpzRZX/RtnK6Fy4xG6pEoQzvHHF6xD/3n4psi2M9jfT0Ftfcz/k0j2h/sEGsr3iaW3HVddwUGoe5X7Qxv0leTpMnD3qwt/AGrdIKgSwf8vQKzfeZtrunV695qIKYeE8T409CmmRWXXRPuQzlZuwdnACDOJuS+c/e6ciMVQVMD1Roc+yFcxj+aP8CbqkQPwUhJGbKLTjZNFM+Grvpf/rUV2B8ekWBqcNGCnQLp0gfetD0PcCaX85ZlY3cueBNunVgt++vEBllmrStl2aQLJc1kEbzhN4suEvuJ1B0/KUlUqMEzb4meSgWl6AgLsflHg4Haq+Rmt2m3WSrPOD78ZbfzvxATP+3yNBtwT2sv2SbadTWVkJkHqe0XHN+pZcWz4It8tPSxdeWYn2DLnG41jd+HGgdVB3WhD7gzQVO+yKJCAgt4o1SC72k5FjKEIKu0/s7ndEKIu6/r310yDEkoEjkV19VNNpijxwqbYy4d+hEjp3rFAD93dxjMVIRc0FdFUFRoVDd7WTkBfMTcbKqZ4R7y4gVDziMxcth4yhB/LOgTru/O1t4VEkp41NL1+9egb3knwBSaFylyF3lhLSki3oEgJN83neebDBpqBoJPB9dsSRxfHEWnU4oqwvnS2T/6n4hHtz4Cp20K4df+rZcz01807r0=|uvRnlbZBbcNuyp8G3v/VjcA32zx4N0uQHj5yWvEPzok="
+            }
+        """.trimIndent().utf8
+        val pbkdf2Locked = (VaultFile.inspect(pbkdf2Export) as VaultFile.Opened.NeedsPassword).locked
+        refuses(VaultError.WrongFilePassword) { pbkdf2Locked.open("wrong") }
+        val pbkdf2Opened = pbkdf2Locked.open("export-pass-123")
+        assertEquals(1, pbkdf2Opened.entries.size)
+        assertEquals("Fern Mail", pbkdf2Opened.entries.single().content.name)
+        assertEquals("ada", pbkdf2Opened.entries.single().content.username)
+        assertEquals("Quiet-Harbour-52", pbkdf2Opened.entries.single().content.password)
+        assertEquals("Work", pbkdf2Opened.entries.single().folder)
+        assertTrue(pbkdf2Opened.entries.single().favorite)
+
+        val argonExport = """
+            {
+              "encrypted": true,
+              "passwordProtected": true,
+              "salt": "pKWmJmjnSMYN1s5buiZ+tQ==",
+              "kdfType": 1,
+              "kdfIterations": 3,
+              "kdfMemory": 64,
+              "kdfParallelism": 4,
+              "encKeyValidation_DO_NOT_EDIT": "2.dx20E/ky8SsUhdGU/I/iXw==|VFE1qQUiEasi+dibpx3C7UMk3DlLaxqYoA0cQ5uOrjhninzEHdk8IZjDT5OLgk7j|VpHHotV6zoieFZeuuMchf5rr2jl1GGIfxok1+rj7u3E=",
+              "data": "2.1KRObUyumtAn5TPnOIctww==|poxUPGE2TpppTRZs5maIyPhg3n5gDkl/WIaIvyx0D0btc3fPlkg70UgrcWtLNmairE4/ioWkvmbq9Ik0LTbwNg==|trC3KsDo1GpqBwdtzGPdL0T0QcAjZHMRduKyTGPigaw="
+            }
+        """.trimIndent().utf8
+        val argonLocked = (VaultFile.inspect(argonExport) as VaultFile.Opened.NeedsPassword).locked
+        refuses(VaultError.WrongFilePassword) { argonLocked.open("wrong") }
+        assertEquals(
+            VaultError.Refused("There is nothing in this file."),
+            runCatching { argonLocked.open("export-pass-123") }.exceptionOrNull(),
+        )
+
+        val accountExport = """
+            {
+              "encrypted": true,
+              "encKeyValidation_DO_NOT_EDIT": "2.wzHemVO7bSMAT4yjTmpQxQ==|CZeiWTPezpf97FIPQBcyarBjf7iI/vm0OyxIhRfGfVTjT2NsS/fHevhbPB2ZRzOe|tbQiig4SKa2oIbejtctAvRRQZDmXQ3YVafeQPjiDWE4=",
+              "folders": [
+                {
+                  "name": "2.igSnpA9xIKql61KGmfqz0w==|IsqJsUQ8igfH//s6d5lwLg==|5ouE8Bep54YDCDVvfHxHPmESPbw7/kq8Z7tBJYOYLpk=",
+                  "id": "4792d29f-31a9-4459-bbdd-c94d92206641"
+                }
+              ],
+              "items": [
+                {
+                  "type": 1,
+                  "favorite": true,
+                  "reprompt": 0,
+                  "id": "94f485e7-e39c-4a7a-b8b2-a47cb8ee994e",
+                  "collectionIds": null,
+                  "organizationId": null,
+                  "folderId": "4792d29f-31a9-4459-bbdd-c94d92206641",
+                  "name": "2.e6utKEBfDtXqM+gd2y8fUg==|75b5mWYlqCCyqDGmF/fgEA==|8A9dSqlVYTGmqXqrKXxmixICR0eQOTr1NTGlDm8LNFo=",
+                  "notes": "2.LUsaNctt5cxPoYIewdTsPA==|3cMngm8YnD9RdpyuJrqVdQ==|D48us1AvlSw5aHzt9oc91XqLXg4Z25FOrc7ULsStpYs=",
+                  "login": {
+                    "uris": [
+                      {
+                        "uri": "2.6qni6UGvCaFRSgz/Pmc5Kg==|TJGSlONKfUw1RjvHWCqbIcYYKNcP0hlOARcuyoOA2bA=|hJY08xRWjj++xgTm+fMGgLj6FZJ8quB9FxGbSD1KtB0="
+                      }
+                    ],
+                    "username": "2.ZPb5rGQ3j6217B20SdJSHQ==|TDHyWlwI3l3t8FzjRK7QkA==|rO5EYIXfGMJMEGzhmBsGAQCCCK0GgqPcx+lED8POtcQ=",
+                    "password": "2.I39Mpiq/t7s9Taf+/XX/lQ==|CS1yTVti3ubsykcojQLN/+jUlvepiEvErIt49MWuM6Y=|eD4pKX9cNyzqC75D5ACP43AiU19Hu/0J2umE9chWB/A="
+                  }
+                }
+              ]
+            }
+        """.trimIndent().utf8
+        val matchingKey = VaultKey.decode("zOzeAw80HPaYoBLOB6VQua4BnbQUlnPKt+rFI2skvmclqcpoaNllTSwO8/mFSAWna46nUdbJT76YscycwdlyCw==".fromBase64()!!)
+        val matchingVault = Vault.open("""{"profile":{"id":"u","email":"v@example.test"},"ciphers":[],"folders":[]}""".utf8, matchingKey)
+        val opened = (matchingVault.readFile(accountExport) as VaultFile.Opened.Ready).file
+        assertEquals(0, opened.left)
+        assertEquals("Fern Mail", opened.entries.single().content.name)
+        assertEquals("ada", opened.entries.single().content.username)
+        assertEquals("Quiet-Harbour-52", opened.entries.single().content.password)
+        assertEquals("Backup note", opened.entries.single().content.notes)
+        assertEquals("Work", opened.entries.single().folder)
+        assertTrue(opened.entries.single().favorite)
+
+        // Another account's vault refuses the account-restricted file clearly.
+        val otherVault = Vault.open("""{"profile":{"id":"u2","email":"other@example.test"},"ciphers":[],"folders":[]}""".utf8, randomKey())
+        val error = runCatching { otherVault.readFile(accountExport) }.exceptionOrNull()
+        assertTrue(error is VaultError.Refused && "another account" in error.text, "$error")
     }
 }

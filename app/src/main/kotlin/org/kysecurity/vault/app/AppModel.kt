@@ -6,12 +6,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -42,6 +44,7 @@ import org.kysecurity.vault.krotri.KrotriSignIn
 import org.kysecurity.vault.model.Draft
 import org.kysecurity.vault.model.ItemContent
 import org.kysecurity.vault.model.JSON
+import org.kysecurity.vault.model.LockedVaultFile
 import org.kysecurity.vault.model.Vault
 import org.kysecurity.vault.model.VaultAttachment
 import org.kysecurity.vault.model.VaultFile
@@ -741,6 +744,54 @@ class AppModel(private val context: Context) {
         }
     }
 
+    /** Encrypts the file at [from] and attaches it to [item]. */
+    suspend fun attach(item: VaultItem, from: Uri): Outcome = change { api ->
+        val vault = vault ?: throw VaultError.Cancelled
+        val (name, declaredSize) = withContext(Dispatchers.IO) { fileDetails(from) }
+        if (declaredSize != null && declaredSize > VaultAttachment.SIZE_LIMIT - 65) {
+            throw VaultError.Refused("This file is too large for the app.")
+        }
+        val temp = withContext(Dispatchers.IO) {
+            try { File.createTempFile("upload", null, context.cacheDir) }
+            catch (_: IOException) { throw VaultError.Refused("There is not enough free space on this phone for this file.") }
+        }
+        try {
+            val metadata = withContext(Dispatchers.IO) {
+                val input = try { context.contentResolver.openInputStream(from) ?: throw IOException() }
+                catch (_: IOException) { throw VaultError.Refused("The file could not be opened.") }
+                input.use {
+                    try { vault.sealAttachment(item, name, it, temp) }
+                    catch (_: IOException) { throw VaultError.Refused("The file could not be read or prepared. Check the free space and try again.") }
+                }
+            }
+            put(api.attachFile(item.id, metadata, temp))
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { temp.delete() }
+        }
+    }
+
+    /** Removes an attached file from [item]. */
+    suspend fun removeAttachment(item: VaultItem, file: VaultAttachment): Outcome = change { api ->
+        api.deleteAttachment(item.id, file.id)?.let(::put) ?: now(item, api)
+    }
+
+    private fun fileDetails(uri: Uri): Pair<String, Long?> {
+        var name: String? = null
+        var size: Long? = null
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) name = cursor.getString(nameIndex)
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+        val clean = name.orEmpty().map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }.joinToString("").trim().ifEmpty { "file" }
+        return clean to size
+    }
+
     private fun locked() = VaultError.Refused("The vault was locked before the file was written. Try again.")
 
     /** What was not written whole is taken away again. */
@@ -758,17 +809,22 @@ class AppModel(private val context: Context) {
         throw VaultError.Refused("The file could not be written. Choose another place for it.")
     }
 
-    suspend fun read(from: Uri): VaultFile? = withFile {
-        withContext(Dispatchers.IO) {
-            val data = try {
+    suspend fun read(from: Uri): VaultFile.Opened? = withFile {
+        val vault = vault ?: throw locked()
+        val data = withContext(Dispatchers.IO) {
+            try {
                 context.contentResolver.openInputStream(from).use { (it ?: throw IOException()).start(VaultFile.SIZE_LIMIT + 1) }
             } catch (_: IOException) {
                 throw VaultError.Refused("The file could not be opened.")
             }
-            if (data.size > VaultFile.SIZE_LIMIT) throw VaultError.Refused("This file is too large.")
-            VaultFile.read(data)
         }
+        if (data.size > VaultFile.SIZE_LIMIT) throw VaultError.Refused("This file is too large.")
+        withContext(Dispatchers.Default) { vault.readFile(data) }
     }
+
+    /** Opens a password-protected import file on a worker thread. Throws [VaultError.WrongFilePassword] on a wrong password. */
+    suspend fun unlock(file: LockedVaultFile, password: String): VaultFile =
+        withContext(Dispatchers.Default) { file.open(password) }
 
     private suspend fun <T> withFile(work: suspend () -> T): T? = try {
         work()

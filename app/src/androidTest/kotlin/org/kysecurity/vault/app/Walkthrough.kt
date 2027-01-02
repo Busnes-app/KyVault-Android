@@ -217,6 +217,15 @@ class Walkthrough {
     @Test fun da_filesAndArchive() {
         unlock()
         phone.tap("Bicycle lock")
+        phone.tap(By.res("attach-file"))
+        phone.find(By.pkg(Phone.FILES).text("note-attach.txt")).click()
+        phone.find(By.pkg(phone.context.packageName).text("note-attach.txt"))
+        phone.picture("attached")
+        phone.tap(By.desc("Remove note-attach.txt"))
+        phone.find(By.text("Remove “note-attach.txt”?"))
+        phone.find(By.text("Remove")).click()
+        phone.gone(By.pkg(phone.context.packageName).text("note-attach.txt"))
+
         phone.tap(By.desc("More"))
         phone.tap("Archive")
         phone.find(By.desc("Add to favourites"))
@@ -247,6 +256,18 @@ class Walkthrough {
             phone.picture("import")
             phone.find(By.text("OK")).click()
         }
+        phone.tap("Choose a file")
+        phone.find(By.pkg(Phone.FILES).text("import-encrypted.json")).click()
+        phone.find(By.text("Encrypted file"))
+        phone.type("file-password", "wrong-pass")
+        phone.tap(By.res("unlock-file"))
+        phone.find(By.text("That password did not open this file."))
+        phone.type("file-password", "export-pass-123")
+        phone.tap(By.res("unlock-file"))
+        phone.find(By.text("It holds 1 items."))
+        phone.find(By.text("Import items")).click()
+        phone.find(By.text("1 item was added."))
+        phone.find(By.text("OK")).click()
         phone.tap(By.desc("Back"))
         phone.tap("Vault")
         phone.type("search", "lighthouse")
@@ -254,6 +275,11 @@ class Walkthrough {
         phone.tap("Lighthouse, north")
         phone.find(By.text("keeper"))
         phone.find(By.text("Coast"))
+        phone.tap(By.desc("Back"))
+        phone.tap(By.desc("Clear the search"))
+        phone.type("search", "beacon")
+        phone.tap("Harbour Beacon")
+        phone.find(By.text("beacon-user"))
     }
 
     @Test fun e_fillInAnApp() {
@@ -342,6 +368,7 @@ class Walkthrough {
     /** Android forgets the choice whenever the app is stopped by force, as before each part. */
     private fun useForFilling() {
         phone.shell("settings put secure autofill_service ${phone.context.packageName}/org.kysecurity.vault.app.FillService")
+        SystemClock.sleep(2000)
         phone.device.waitForIdle()
     }
 

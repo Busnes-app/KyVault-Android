@@ -62,7 +62,31 @@ printf '%s\r\n' 'folder,favorite,type,name,notes,fields,reprompt,login_uri,login
   'Coast,1,login,"Lighthouse, north","Two lines
 and ""quotes""",Boat: 7,0,https://lighthouse.example.test,keeper,import-Secret-1,' \
   ',,note,Tide table,High at noon,,0,,,,' > "$out/import.csv"
+printf '%s\n' 'Attached from phone' > "$out/note-attach.txt"
+python3 - "$out/import-encrypted.json" <<'PY'
+import base64, hashlib, hmac, json, os, subprocess, sys
+pw, salt = b"export-pass-123", "krotri-walkthrough-salt"
+master = hashlib.pbkdf2_hmac("sha256", pw, salt.encode(), 100_000, 32)
+enc_k = hmac.new(master, b"enc\x01", hashlib.sha256).digest()
+mac_k = hmac.new(master, b"mac\x01", hashlib.sha256).digest()
+def seal(plain: bytes) -> str:
+    iv = os.urandom(16)
+    ct = subprocess.check_output(["openssl", "enc", "-aes-256-cbc", "-K", enc_k.hex(), "-iv", iv.hex()], input=plain)
+    mac = hmac.new(mac_k, iv + ct, hashlib.sha256).digest()
+    return f"2.{base64.b64encode(iv).decode()}|{base64.b64encode(ct).decode()}|{base64.b64encode(mac).decode()}"
+payload = json.dumps({"encrypted": False, "folders": [], "items": [{
+    "type": 1, "name": "Harbour Beacon", "favorite": False, "reprompt": 0,
+    "login": {"username": "beacon-user", "password": "import-Encrypted-1", "uris": [{"uri": "https://beacon.example.test"}]},
+}]}).encode()
+with open(sys.argv[1], "w") as f:
+    json.dump({
+        "encrypted": True, "passwordProtected": True, "salt": salt, "kdfType": 0, "kdfIterations": 100_000,
+        "encKeyValidation_DO_NOT_EDIT": seal(b"walkthrough-check"), "data": seal(payload),
+    }, f)
+PY
 adb push "$out/import.csv" /sdcard/Download/import.csv
+adb push "$out/note-attach.txt" /sdcard/Download/note-attach.txt
+adb push "$out/import-encrypted.json" /sdcard/Download/import-encrypted.json
 part da_filesAndArchive
 part db_largeText
 adb shell pm disable $package.test/org.kysecurity.vault.forms.PageForm < /dev/null
@@ -83,7 +107,7 @@ part j_secondStep
 collect
 
 # Nothing of the vault may be in the log of the phone. The test tool itself writes down what it types and looks for.
-if grep -vE ' D/(UiDevice|UiObject2)\( *[0-9]+\): ' "$out/logcat.txt" | grep -E 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|import-Secret-1|only-Secret-1|correct horse battery'; then
+if grep -vE ' D/(UiDevice|UiObject2)\( *[0-9]+\): ' "$out/logcat.txt" | grep -E 'Quiet-Harbour-52|ticket-Lantern-7|drawer-Secret-1|form-Secret-1|web-Secret-1|import-Secret-1|import-Encrypted-1|export-pass-123|only-Secret-1|correct horse battery'; then
   echo "Contents of the vault are in the log." >&2
   exit 1
 fi

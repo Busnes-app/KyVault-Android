@@ -1,0 +1,233 @@
+name: Release
+
+# Publishes a signed APK (with checksums and build-provenance attestation) to a GitHub Release
+# and stages the signed AAB for Google Play when a version tag `v*` is pushed.
+#
+# Kept separate from ci.yml: this workflow is the only one that touches release signing material
+# and must never trigger on pull_request. Signing secrets live in the protected `release`
+# environment, which requires owner approval before a release build runs.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Before any secret is decoded: verify the tag points at a CI-passing main commit,
+      # matches versionName, and strictly raises versionCode over every earlier v* tag.
+      - name: tag is on main, passed CI, matches versionName and raises versionCode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+            echo "${TAG} (${sha}) is not on main." >&2
+            exit 1
+          fi
+          passed=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&status=success" \
+            --jq '.total_count')
+          if ! [ "$passed" -ge 1 ]; then
+            echo "No successful ci.yml push run on main for ${sha}. Tag a main commit CI passed." >&2
+            exit 1
+          fi
+
+          version_name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          if [ "$TAG" != "v${version_name}" ]; then
+            echo "Tag ${TAG} does not match versionName ${version_name}." >&2
+            exit 1
+          fi
+
+          version_code() {
+            git show "$1:app/build.gradle.kts" \
+              | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p'
+          }
+          current=$(version_code HEAD) || current=
+          if ! [[ "$current" =~ ^[0-9]+$ ]]; then
+            echo "Cannot read versionCode from app/build.gradle.kts." >&2
+            exit 1
+          fi
+          while read -r tag; do
+            [ -z "$tag" ] || [ "$tag" = "$TAG" ] && continue
+            previous=$(version_code "refs/tags/${tag}") || previous=
+            if ! [[ "$previous" =~ ^[0-9]+$ ]]; then
+              echo "Cannot read versionCode at ${tag}; refusing to guess." >&2
+              exit 1
+            fi
+            if [ "$current" -le "$previous" ]; then
+              echo "versionCode ${current} does not exceed ${previous} at ${tag}." >&2
+              exit 1
+            fi
+          done < <(git tag -l 'v*')
+          echo "Verified ${TAG} (versionCode=${current}) on main at ${sha}."
+
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # No Gradle cache: a release build must not restore state written by another ref.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: tune Gradle for release
+        run: mkdir -p ~/.gradle && printf 'org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' > ~/.gradle/gradle.properties
+
+      - name: stage signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KYVAULT_KEYSTORE_BASE64 }}
+          KYVAULT_STORE_PASSWORD: ${{ secrets.KYVAULT_STORE_PASSWORD }}
+          KYVAULT_KEY_ALIAS: ${{ secrets.KYVAULT_KEY_ALIAS }}
+          KYVAULT_KEY_PASSWORD: ${{ secrets.KYVAULT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in KEYSTORE_BASE64 KYVAULT_STORE_PASSWORD KYVAULT_KEY_ALIAS KYVAULT_KEY_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              echo "Missing required release secret for ${var}." >&2
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
+
+      # Never add --write-verification-metadata here: a release must fail on any unrecorded artifact.
+      - name: verify, build signed APK and Play bundle
+        env:
+          KYVAULT_KEYSTORE: ${{ runner.temp }}/release.keystore
+          KYVAULT_STORE_PASSWORD: ${{ secrets.KYVAULT_STORE_PASSWORD }}
+          KYVAULT_KEY_ALIAS: ${{ secrets.KYVAULT_KEY_ALIAS }}
+          KYVAULT_KEY_PASSWORD: ${{ secrets.KYVAULT_KEY_PASSWORD }}
+        run: |
+          ./gradlew --parallel :kit:test checkLicences :app:lintRelease :app:checkExportedComponentsRelease \
+            :app:assembleRelease :app:bundleRelease
+
+      - name: remove staged keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: no Google services in the app
+        run: |
+          mapping=app/build/outputs/mapping/release/mapping.txt
+          test -s "$mapping"
+          if grep -E '^com\.google\.(firebase|android\.gms|android\.play|mlkit)\.' "$mapping"; then exit 1; fi
+
+      # An unsigned build produces app-release-unsigned.apk, so missing signing fails the copy.
+      - name: verify and stage signed APK
+        run: |
+          set -euo pipefail
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          apk="dist/krotri-vault-${GITHUB_REF_NAME}.apk"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          "${tools}zipalign" -c -P 16 4 "$apk"
+          "${tools}apksigner" verify "$apk"
+          digest=$("${tools}apksigner" verify --print-certs "$apk" | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1)
+          test -n "$digest"
+          echo "DIGEST=${digest}" >> "$GITHUB_ENV"
+          (cd dist && sha256sum -- ./*.apk > SHA256SUMS)
+
+      # jarsigner exits 0 on an unsigned bundle, so match its verdict line.
+      - name: verify and stage Play bundle
+        run: |
+          set -euo pipefail
+          aab=app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$aab" | grep -x 'jar verified.'
+          pkg=$(python3 -c 'import json; print(json.load(open("app/build/outputs/apk/release/output-metadata.json"))["applicationId"])')
+          mkdir -p play
+          cp "$aab" app/build/outputs/mapping/release/mapping.txt play/
+          printf '%s\n' "$pkg" > play/package-name.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: play-bundle
+          path: play/
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
+        with:
+          subject-path: |
+            dist/*.apk
+            dist/SHA256SUMS
+
+      - name: stage and verify provenance bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          bundle="${RUNNER_TEMP}/krotri-vault-${GITHUB_REF_NAME}.intoto.jsonl"
+          cp "$BUNDLE" "$bundle"
+          for file in dist/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --bundle "$bundle"
+          done
+          mv "$bundle" dist/
+
+      - name: retain verified release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+              --notes "Signing certificate SHA-256: \`${DIGEST}\`. Play builds are signed by Google Play and carry a different certificate."
+          fi
+
+  # Separate job so a Play upload retry never re-publishes the GitHub release.
+  play:
+    name: upload Play bundle
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    env:
+      PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - if: env.PLAY_JSON == ''
+        run: echo "::warning::PLAY_SERVICE_ACCOUNT_JSON is unset; upload the play-bundle artifact by hand."
+      - if: env.PLAY_JSON != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: play-bundle
+      - if: env.PLAY_JSON != ''
+        id: pkg
+        run: echo "name=$(cat package-name.txt)" >> "$GITHUB_OUTPUT"
+      - if: env.PLAY_JSON != ''
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ env.PLAY_JSON }}
+          packageName: ${{ steps.pkg.outputs.name }}
+          releaseFiles: app-release.aab
+          mappingFile: mapping.txt
+          track: internal
+          status: completed

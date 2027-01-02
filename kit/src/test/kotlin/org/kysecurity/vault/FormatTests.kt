@@ -1,6 +1,8 @@
 package org.kysecurity.vault
 
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.nio.file.Path
 import java.time.Instant
 import java.util.Base64
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -12,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.kysecurity.vault.account.VaultError
@@ -436,5 +439,46 @@ class FormatTests {
         val fileKey = VaultKey.decode(EncString.decrypt(said["key"]!!.string!!, userKey))
         val opened = ByteArrayOutputStream().also { SealedFile.open(data("a.bin.sealed"), fileKey, it) }.toByteArray()
         assertArrayEquals(ByteArray(1000) { (it % 251).toByte() }, opened)
+    }
+
+    @Test fun sealingAttachedFiles(@TempDir dir: Path) {
+        for (format in listOf("v1", "v2")) {
+            val vectors = Vectors.load(format)
+            val key = Vectors.userKey(vectors)
+            val sync = Vectors.sync(vectors)
+            val vault = Vault.open(sync.data, key)
+            val item = vault.items.first { it.content != null && it.canEdit }
+            val raw = sync["ciphers"]!!.array!!.single { it["id"]?.string == item.id }
+            val temp = dir.resolve("sealed-$format.bin").toFile()
+            for (size in listOf(0, 1, 16, 5000, 64 * 1024 - 1, 64 * 1024, 200_000)) {
+                val plain = randomBytes(size)
+                val metadata = JSON.parse(vault.sealAttachment(item, "Ticket ä.pdf", ByteArrayInputStream(plain), temp))
+                val sealed = temp.readBytes()
+                assertEquals(sealed.size.toLong(), metadata["fileSize"]?.int?.toLong())
+                assertEquals(false, metadata["adminRequest"]?.bool)
+                val entry = JSON.of(
+                    "id" to JSON.Text("att1"), "fileName" to metadata["fileName"]!!,
+                    "size" to JSON.Text(sealed.size.toString()), "key" to metadata["key"]!!,
+                )
+                val updated = Vault.open(Vault.putting(raw.with("attachments", JSON.Arr(listOf(entry))).data, sync.data), key)
+                val updatedItem = updated.items.single { it.id == item.id }
+                assertEquals("Ticket ä.pdf", updatedItem.files.single().name)
+                assertArrayEquals(plain, updated.open(updatedItem.files.single(), updatedItem, sealed))
+            }
+            refuses(VaultError.Refused("This file is too large for the app.")) {
+                vault.sealAttachment(item, "big.bin", ByteArrayInputStream(randomBytes(200)), temp, limit = 100)
+            }
+            refuses(VaultError.Refused("This file is too large for the app.")) {
+                vault.sealAttachment(item, "tiny.bin", ByteArrayInputStream(ByteArray(0)), temp, limit = 40)
+            }
+            val readOnly = Vault.open(Vault.putting(raw.with("edit", JSON.Bool(false)).data, sync.data), key)
+            refuses(CryptoError.unsupported()) {
+                readOnly.sealAttachment(readOnly.items.single { it.id == item.id }, "a.txt", "hi".utf8)
+            }
+            val trashed = Vault.open(Vault.putting(raw.with("deletedDate", JSON.Text("2026-12-01T10:00:00Z")).data, sync.data), key)
+            refuses(CryptoError.unsupported()) {
+                trashed.sealAttachment(trashed.items.single { it.id == item.id }, "a.txt", "hi".utf8)
+            }
+        }
     }
 }

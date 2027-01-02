@@ -13,14 +13,12 @@ A password manager for Krotri accounts and for your own Vaultwarden-compatible s
 - A login saved for one port, such as `https://host:8443`, is filled in only after you also add the address without the port:
   Android does not tell an app the port of a website
 - Passkeys: made, kept and used through Android's own sheet, on phones with Android 14 or later that have Android's passkey service (not all do)
-- Attached files of up to 50 MB: saved to a place you choose, without encryption, and opened from there
+- Attached files of up to 50 MB: attached, removed, saved to a place you choose without encryption, and opened from there
 - One-time codes and a password generator
-- Import from JSON and CSV files of other password managers and browsers. The vault itself can't be exported
+- Import from plain or encrypted JSON files and CSV files of other password managers and browsers. The vault itself can't be exported
 - Light and dark
 
-Still missing: adding and removing attached files. Encrypted files can't be imported.
-
-Tried on one real phone (Android 14): sign-in with a Krotri account on Krotri's test servers, and with a master password on a test server; syncing, and opening the vault without a network. Not tried on a real phone: passkeys, fingerprint or face, and filling in with Chrome.
+Tried on one real phone (Android 14): sign-in with a Krotri account on Krotri's test servers, and with a master password on a test server; syncing, opening the vault without a network, saving an attached file, and filling in logins in an app and in Firefox. Not tried on a real phone: passkeys (this phone has no Android passkey service), fingerprint or face, and filling in with Chrome.
 
 Developers: see [AGENTS.md](AGENTS.md) for the layout, the build and the rules.
 

@@ -50,6 +50,7 @@ sealed class VaultError(text: String) : Exception(text, null, false, false) {
         "This phone still holds a vault that can't be opened with this account. Sign in with the account it belongs to, or sign out here first. That erases it from this phone."
     )
     data object Unfinished : VaultError("Sign-in didn't finish. Try again.")
+    data object WrongFilePassword : VaultError("That password did not open this file.")
     data object NoScreenLock : VaultError("Set a screen lock for this phone in Settings first. It protects your vault.")
     data object Cancelled : VaultError("Cancelled.")
     data object Storage : VaultError("The vault could not be saved on this phone. Check the free space and try again.")

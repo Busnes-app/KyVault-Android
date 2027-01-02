@@ -1,5 +1,6 @@
 package org.kysecurity.vault
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -243,6 +244,94 @@ class AccountTests {
             assertEquals(1, server.requests.size)
         }
         refuses(VaultError.NotAVault) { VaultAPI(session(), FakeServer { _, _ -> reply(200) }.transport) {}.attachment(id, "../x") }
+    }
+
+    @Test fun attachingAndRemovingFiles(@TempDir dir: Path) = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val sealed = File(dir.toFile(), "f.sealed").apply { writeBytes(byteArrayOf(2, 1, 2, 3, 4)) }
+        val meta = JSON.of("key" to JSON.Text("2.a|b|c"), "fileName" to JSON.Text("2.a|b|c"), "fileSize" to JSON.Num(5)).data
+        val cipher = JSON.of("id" to JSON.Text(id))
+
+        // Direct upload (fileUploadType = 0) sends multipart with token and returns cipherResponse.
+        var uploaded = ByteArray(0)
+        val direct = FakeServer { request, _ ->
+            when {
+                request.path == "/api/ciphers/$id/attachment/v2" -> reply(200, JSON.of(
+                    "attachmentId" to JSON.Text("att1"), "fileUploadType" to JSON.Num(0),
+                    "url" to JSON.Text("/ciphers/$id/attachment/att1"), "cipherResponse" to cipher,
+                ))
+                request.path == "/api/ciphers/$id/attachment/att1" && request.method == "POST" -> {
+                    uploaded = ByteArrayOutputStream().also { request.stream!!.write(it) }.toByteArray()
+                    assertTrue(request.headers["Authorization"] == "Bearer old")
+                    assertTrue(request.headers["Content-Type"]!!.startsWith("multipart/form-data; boundary="))
+                    reply(200)
+                }
+                else -> reply(404)
+            }
+        }
+        assertEquals(id, JSON.parse(VaultAPI(session(), direct.transport) {}.attachFile(id, meta, sealed))["id"]?.string)
+        assertTrue(uploaded.decodeToString().contains("name=\"data\"; filename=\"file\""))
+
+        // Cloud presigned upload (fileUploadType = 1) PUTs without Authorization.
+        var presignedBytes = ByteArray(0)
+        val cloud = FakeServer { request, _ ->
+            when {
+                request.path == "/api/ciphers/$id/attachment/v2" -> reply(200, JSON.of(
+                    "attachmentId" to JSON.Text("att2"), "fileUploadType" to JSON.Num(1),
+                    "url" to JSON.Text("https://blob.example.test/put?sig=1"), "cipherResponse" to cipher,
+                ))
+                request.url == "https://blob.example.test/put?sig=1" && request.method == "PUT" -> {
+                    assertTrue(request.headers.keys.none { it.equals("Authorization", ignoreCase = true) })
+                    assertEquals("BlockBlob", request.headers["x-ms-blob-type"])
+                    presignedBytes = ByteArrayOutputStream().also { request.stream!!.write(it) }.toByteArray()
+                    reply(201)
+                }
+                else -> reply(404)
+            }
+        }
+        VaultAPI(session(), cloud.transport) {}.attachFile(id, meta, sealed)
+        assertTrue(presignedBytes.contentEquals(sealed.readBytes()))
+
+        // Upload failure cleans up the pending record with DELETE.
+        val failing = FakeServer { request, _ ->
+            when {
+                request.path == "/api/ciphers/$id/attachment/v2" -> reply(200, JSON.of(
+                    "attachmentId" to JSON.Text("att3"), "fileUploadType" to JSON.Num(0),
+                    "url" to JSON.Text("/ciphers/$id/attachment/att3"),
+                ))
+                request.method == "POST" -> reply(500)
+                request.method == "DELETE" && request.path == "/api/ciphers/$id/attachment/att3" -> reply(200, JSON.of("cipher" to cipher))
+                else -> reply(404)
+            }
+        }
+        refuses(VaultError.Busy) { VaultAPI(session(), failing.transport) {}.attachFile(id, meta, sealed) }
+        assertEquals(listOf("POST", "POST", "DELETE"), failing.requests.map { it.method })
+
+        // Foreign or unsafe upload URLs are refused and cleaned up without sending bytes.
+        for ((type, badUrl) in listOf(
+            0 to "https://evil.example/ciphers/$id/attachment/att4",
+            0 to "/ciphers/$id/attachment/other",
+            1 to "http://blob.example.test/put",
+            9 to "https://blob.example.test/put",
+        )) {
+            val bad = FakeServer { request, _ ->
+                if (request.path.endsWith("/attachment/v2")) reply(200, JSON.of(
+                    "attachmentId" to JSON.Text("att4"), "fileUploadType" to JSON.Num(type.toLong()), "url" to JSON.Text(badUrl),
+                )) else reply(200)
+            }
+            refuses(VaultError.NotAVault) { VaultAPI(session(), bad.transport) {}.attachFile(id, meta, sealed) }
+            assertEquals(listOf("POST", "DELETE"), bad.requests.map { it.method })
+        }
+
+        // Delete returns the updated cipher when provided, or null on an empty 200, and rejects bad IDs.
+        val del = FakeServer { request, count ->
+            assertEquals("DELETE", request.method)
+            if (count == 1) reply(200, JSON.of("cipher" to cipher)) else HTTPReply(200, ByteArray(0))
+        }
+        val api = VaultAPI(session(), del.transport) {}
+        assertEquals(id, JSON.parse(api.deleteAttachment(id, "att1")!!)["id"]?.string)
+        assertNull(api.deleteAttachment(id, "att1"))
+        refuses(VaultError.NotAVault) { api.deleteAttachment(id, "../bad") }
     }
 
     @Test fun wordsOfAServerStayOutOfErrors() {

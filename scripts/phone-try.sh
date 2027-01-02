@@ -10,6 +10,7 @@
 #   --unlock        opens the lock screen; run before each part
 #   --lock          held while the phone is used, for machines where several people's tests share it
 #   --replace-app   go on although the app is installed already. Its data on the phone goes away.
+#   --try-chrome    also try filling in with Chrome (requires Chrome's "Autofill using another service" setting).
 #
 # On the phone it installs the app and a test app, and changes which app fills in and which one has the passkeys (three
 # settings). They are put back at the end, also after an error or Ctrl-C, and shown before and after.
@@ -30,7 +31,7 @@ page_port=8480
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 stop() { say "STOPPED: $*" >&2; exit 2; }
 
-files='' certificates='' pin_file='' out='' unlock='' lock='' replace=''
+files='' certificates='' pin_file='' out='' unlock='' lock='' replace='' try_chrome=''
 while [ $# -gt 0 ]; do
   case $1 in
     --files) files=${2:?}; shift ;;
@@ -40,6 +41,7 @@ while [ $# -gt 0 ]; do
     --unlock) unlock=${2:?}; shift ;;
     --lock) lock=${2:?}; shift ;;
     --replace-app) replace=yes ;;
+    --try-chrome) try_chrome=yes ;;
     *) stop "Unknown: $1" ;;
   esac
   shift
@@ -289,7 +291,7 @@ part() { # name of the test, what it shows
   since=$(ask date "'+%m-%d %H:%M:%S.000'")
   adb shell "rm -f $remote/asked-* $remote/done-*"
   LIMIT=480 adb shell am instrument -w -e class "org.kysecurity.vault.app.PhoneTry#$test" -e wait 45000 -e answers $remote \
-    -e pictured com.android.credentialmanager,org.mozilla.firefox -e server localhost:$server_port \
+    -e pictured com.android.credentialmanager,com.google.android.gms,org.mozilla.firefox,com.android.chrome -e server localhost:$server_port \
     -e page http://localhost:$page_port/ -e email "$email" -e file "$saved_file" \
     $package.test/androidx.test.runner.AndroidJUnitRunner > "$out/$test.txt" 2>&1 &
   instrument=$!
@@ -338,6 +340,7 @@ attached='attached file saved and read'
 in_app='filled in an app'
 in_test='filled in a test browser, nothing offered to another site'
 in_firefox='filled in Firefox'
+in_chrome='filled in Chrome'
 passkeys='passkey made and used, with a test browser'
 without='server unreachable: vault opens, an edit is kept'
 back='server back: the unsaved edit is there after a restart and is saved'
@@ -350,6 +353,9 @@ if part a_prepare 'accounts made on the test server' && { fresh; part b_firstSta
   fresh; fills; part e_fillInAnApp "$in_app"
   if [ -n "$(ask pm path org.mozilla.firefox)" ]; then fresh; fills; part g_fillInFirefox "$in_firefox"
   else result "$in_firefox" "not tested" "not installed"; fi
+  if [ -n "$try_chrome" ] && [ -n "$(ask pm path com.android.chrome)" ]; then fresh; fills; part g2_fillInChrome "$in_chrome"
+  elif [ -z "$try_chrome" ]; then result "$in_chrome" "not tested" "pass --try-chrome once Chrome uses another autofill service"
+  else result "$in_chrome" "not tested" "not installed"; fi
   adb shell pm enable $page_package > /dev/null
   fresh; fills
   if ! part f_fillInATestBrowser "$in_test"; then
@@ -378,10 +384,10 @@ if part a_prepare 'accounts made on the test server' && { fresh; part b_firstSta
   fi
   fresh; part k_signOut "$sign_out"
 else
-  skip "$restart" "$attached" "$in_app" "$in_firefox" "$in_test" "$passkeys" "$without" "$back" "$sign_out"
+  skip "$restart" "$attached" "$in_app" "$in_firefox" "$in_chrome" "$in_test" "$passkeys" "$without" "$back" "$sign_out"
 fi
 if [ "$leaks" -eq 0 ]; then result "nothing of the vault in the phone's log" passed
 else result "nothing of the vault in the phone's log" failed "$leaks lines"; fi
-for point in 'fingerprint or face' 'phone without any network' 'filling in Chrome' 'passkeys in Firefox or Chrome' 'a Krotri account'; do
+for point in 'fingerprint or face' 'phone without any network' 'passkeys in Firefox or Chrome' 'a Krotri account'; do
   result "$point" "not tested" "not part of this try-out"
 done
